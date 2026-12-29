@@ -261,7 +261,14 @@ function renderResults() {
   }).join('');
   const state = S.searching && !S.results.length ? '<p class="hint">Searching</p>'
     : !S.results.length ? `<p class="hint">${S.searchFailed ? 'Search is unavailable' : 'No matches'}</p>` : '';
-  el.innerHTML = rows + state + `<button class="manual" data-act="manual">Add “${esc(q)}” by hand</button>`;
+  const none = !S.searching && !S.results.length;
+  el.innerHTML = rows + state + `<button class="${none ? 'btn gold by-hand' : 'manual'}" data-act="manual">Add “${esc(q)}” by hand</button>`;
+}
+
+// "Title by Author" fills both fields, unless "by" may belong to the title.
+function manualFields(q) {
+  const m = q.match(/^(.+)\s+by\s+(\S+(?:\s+\S+){1,3})$/i);
+  return m ? { title: m[1], author: m[2] } : { title: q };
 }
 
 let searchTimer = 0, searchSeq = 0, searchCtl = null;
@@ -279,32 +286,96 @@ function runSearch() {
   searchCtl?.abort();
   searchCtl = new AbortController();
   const signal = searchCtl.signal;
-  // The last word is usually unfinished while typing, so a second query treats it as a prefix.
-  const jobs = [openLibrary(q, signal)];
-  if (/[a-z0-9]{2,}$/i.test(q)) jobs.push(openLibrary(q + '*', signal));
+  const jobs = queries(q).map(x => openLibrary(x, signal));
   if (CFG.googleBooksKey) jobs.push(googleBooks(q, signal));
   const slots = jobs.map(() => null);
   let left = jobs.length, failed = 0;
+  if (!left) { S.results = []; S.searching = false; S.searchFailed = false; renderResults(); return; }
   jobs.forEach((job, i) => job.then(r => { slots[i] = r; }, () => { failed++; }).finally(() => {
     if (seq !== searchSeq) return;
     left--;
-    S.results = merge(slots, q);
+    const found = merge(slots, q);
+    // Earlier results stay up until there is something to replace them with.
+    if (found.length || !left) S.results = found;
     S.searching = left > 0;
-    S.searchFailed = failed === jobs.length;
+    S.searchFailed = failed > 0;
     renderResults();
   }));
 }
 
+// Splits the typed text into words. "Title by Author" also yields the two sides.
+function parseQuery(q) {
+  const words = q.toLowerCase().normalize('NFC').replace(/['’]/g, '').split(/[^\p{L}\p{M}\p{N}]+/u).filter(Boolean);
+  while (words.length > 1 && words[words.length - 1] === 'by') words.pop();
+  const at = words.lastIndexOf('by');
+  return at < 0 || words.length < 2 ? { words } : { words, title: words.slice(0, at), author: words.slice(at + 1) };
+}
+
+// Exact phrase, plus spellings with neighboring words joined ("understory") or a long word split ("under story").
+function phrases(words) {
+  const out = [words.join(' ')];
+  if (words.length <= 5) words.slice(1).forEach((w, i) => out.push([...words.slice(0, i), words[i] + w, ...words.slice(i + 2)].join(' ')));
+  if (words.length <= 2) words.forEach((w, i) => {
+    for (let c = 3; w.length >= 7 && c <= w.length - 3; c++) out.push([...words.slice(0, i), w.slice(0, c), w.slice(c), ...words.slice(i + 1)].join(' '));
+  });
+  return out.map((p, i) => `"${p}"${i ? '' : '^5'}`).join(' OR ');
+}
+
+// Every word, with the last also matched as a prefix because it is usually unfinished while typing.
+// Minor words are left out, and short prefixes are not expanded, since both make Open Library time out.
+function allWords(words) {
+  const major = words.filter(w => !MINOR.has(w));
+  const list = major.length ? major : words;
+  const last = words[words.length - 1];
+  return '(' + list.map((w, i) => i === list.length - 1 && w === last && w.length > 3 ? `(${w} OR ${w}*)` : w).join(' AND ') + ')';
+}
+
+// Open Library queries for the typed text.
+function queries(q) {
+  const { words, title, author } = parseQuery(q);
+  if (!words.length) return [];
+  if (title && !title.length) return [`author:${allWords(author)}`];
+  const out = [`title:(${phrases(words)})`, `title:${allWords(words)}`];
+  if (title) return [...out, `title:(${phrases(title)}) AND author:${allWords(author)}`];
+  out.push(`author:${allWords(words)}`);
+  // The general search also covers authors' alternative names.
+  if (words.length === 1) return [...out, words[0]];
+  const pairs = [];
+  for (let n = 1; n <= 2 && n < words.length; n++) {
+    pairs.push(`(title:(${phrases(words.slice(0, -n))}) AND author:${allWords(words.slice(-n))})`);
+    pairs.push(`(author:(${words.slice(0, n).join(' AND ')}) AND title:(${phrases(words.slice(n))} OR ${allWords(words.slice(n))}))`);
+  }
+  return [...out, pairs.join(' OR ')];
+}
+
+const searchCache = new Map();
 async function openLibrary(q, signal) {
-  const url = 'https://openlibrary.org/search.json?limit=12&fields=key,title,author_name,cover_i,first_publish_year,edition_count&q=' + encodeURIComponent(q);
-  const res = await fetch(url, { signal });
-  if (!res.ok) throw new Error(res.status);
-  return (await res.json()).docs.map(d => ({
-    source: 'openlibrary', source_id: d.key, title: d.title,
-    author: (d.author_name || []).slice(0, 2).join(', '),
-    cover_url: d.cover_i ? `https://covers.openlibrary.org/b/id/${d.cover_i}-M.jpg` : null,
-    year: d.first_publish_year || '', weight: d.edition_count || 0
-  }));
+  if (searchCache.has(q)) return searchCache.get(q);
+  const url = 'https://openlibrary.org/search.json?limit=20&lang=en&fields=key,title,author_name,cover_i,first_publish_year,edition_count,readinglog_count,editions,editions.title&q=' + encodeURIComponent(q);
+  const get = async () => {
+    const res = await fetch(url, { signal });
+    if (!res.ok) throw new Error(res.status);
+    return res.json();
+  };
+  // Quick failures are usually momentary, so they get one more try. Slow ones are timeouts on their side.
+  const began = Date.now();
+  const data = await get().catch(err => {
+    if (signal.aborted || Date.now() - began > 3000) throw err;
+    return new Promise(ok => setTimeout(ok, 500)).then(get);
+  });
+  const rows = data.docs.map(d => {
+    // Works first published in another script carry that title. The matching edition has the English one.
+    const edition = d.editions?.docs?.[0]?.title;
+    return {
+      source: 'openlibrary', source_id: d.key, title: edition && !norm(d.title) ? edition : d.title,
+      author: (d.author_name || []).slice(0, 2).join(', '), authors: (d.author_name || []).join(' '),
+      cover_url: d.cover_i ? `https://covers.openlibrary.org/b/id/${d.cover_i}-M.jpg` : null,
+      year: d.first_publish_year || '', weight: (d.edition_count || 0) + (d.readinglog_count || 0)
+    };
+  });
+  if (searchCache.size > 200) searchCache.clear();
+  searchCache.set(q, rows);
+  return rows;
 }
 
 async function googleBooks(q, signal) {
@@ -320,18 +391,50 @@ async function googleBooks(q, signal) {
   }));
 }
 
-// One entry per title and author. Entries whose title or author starts with the typed text come first.
+const MINOR = new Set(['a', 'an', 'and', 'by', 'in', 'of', 'the', 'to']);
+const tokens = s => norm(String(s || '').replace(/['’]/g, '')).split(' ').filter(Boolean);
+const pairsOf = w => w.slice(1).map((x, i) => w[i] + x);
+
+// Compares each typed word with the title and author together. Returns the share of words found and a rank.
+function rate(r, words) {
+  const title = tokens(r.title), author = tokens(r.authors ?? r.author);
+  const titleJoined = pairsOf(title), typedJoined = pairsOf(words);
+  const hit = (list, w) => list.includes(w) ? 1 : list.some(x => x.startsWith(w)) ? 0.7 : 0;
+  const inTitle = words.map((w, i) => Math.max(hit(title, w), hit(titleJoined, w),
+    ...[typedJoined[i - 1], typedJoined[i]].map(j => j && title.includes(j) ? 1 : 0)));
+  const inAuthor = words.map(w => hit(author, w));
+  const major = words.map((w, i) => i).filter(i => !MINOR.has(words[i]));
+  const need = major.length ? major : words.map((w, i) => i);
+  // An author stored in another script cannot be compared, so the match made by Open Library is accepted.
+  const foreign = r.author && !author.length;
+  const found = need.filter(i => inTitle[i] || inAuthor[i] || foreign).length / need.length;
+  const strength = need.reduce((sum, i) => sum + Math.max(inTitle[i], inAuthor[i], foreign ? 0.7 : 0), 0) / need.length;
+  const typed = words.join('');
+  const covered = title.filter((t, i) => words.some(w => t.startsWith(w)) || typedJoined.includes(t)
+    || words.includes(titleJoined[i]) || words.includes(titleJoined[i - 1])).length / (title.length || 1);
+  const whole = title.join('').replace(/^the/, '');
+  const exact = whole && typed.replace(/^the/, '').startsWith(whole) ? 4 : 0;
+  const asTyped = words.join(' ').startsWith(title.join(' ')) ? 4 : 0;
+  const recent = Number(r.year) >= new Date().getFullYear() - 1 ? 2 : 0;
+  return { found, rank: strength * 10 + covered * 6 + exact + asTyped + recent + Math.log10(1 + r.weight) * 5 + (r.cover_url ? 1 : 0) };
+}
+
+// One entry per title and author, best match first. Partial matches show only when nothing contains every typed word.
 function merge(slots, q) {
-  const seen = new Map(), nq = norm(q);
+  const seen = new Map();
   slots.filter(Boolean).flat().forEach(r => {
     if (!r.title) return;
     const k = norm(r.title) + '|' + lastName(r.author);
     const prev = seen.get(k);
     if (!prev) seen.set(k, r);
-    else if (!prev.cover_url && r.cover_url) seen.set(k, { ...prev, cover_url: r.cover_url });
+    else seen.set(k, { ...prev, cover_url: prev.cover_url || r.cover_url, weight: Math.max(prev.weight, r.weight) });
   });
-  const score = r => (norm(r.title).startsWith(nq) ? 4 : norm(r.title).includes(nq) ? 2 : 0) + (norm(r.author).includes(nq) ? 2 : 0) + (r.cover_url ? 1 : 0);
-  return [...seen.values()].map((r, i) => ({ r, i, s: score(r) })).sort((a, b) => b.s - a.s || a.i - b.i).map(x => x.r).slice(0, 20);
+  const all = parseQuery(q).words.map(w => norm(w)).filter(Boolean);
+  const words = all.length > 1 ? all.filter(w => w !== 'by') : all;
+  if (!words.length) return [...seen.values()].slice(0, 20);
+  const rated = [...seen.values()].map(r => ({ r, ...rate(r, words) }));
+  const full = rated.filter(x => x.found === 1);
+  return (full.length ? full : rated.filter(x => x.found >= 0.5)).sort((a, b) => b.rank - a.rank).map(x => x.r).slice(0, 20);
 }
 
 /* ---------- Book sheet ---------- */
@@ -367,7 +470,7 @@ function renderSheet() {
   const manual = isNew && b.source === 'manual';
   const dateField = (name, label) => `<div class="field"><label for="f-${name}">${label}</label><div class="v">
       <input id="f-${name}" type="date" data-f="${name}" value="${b[name] || ''}" class="${b[name] ? '' : 'unset'}" max="2100-12-31">
-      ${b[name] ? `<button class="x" data-act="cleardate" data-f="${name}" aria-label="Clear ${label.toLowerCase()} date">×</button>` : ''}
+      <button class="x" data-act="cleardate" data-f="${name}" aria-label="Clear ${label.toLowerCase()} date" ${b[name] ? '' : 'hidden'}>×</button>
     </div></div>`;
   el.innerHTML = `<div class="scrim" data-act="close"><div class="panel">
       <div class="grab"></div>
@@ -384,6 +487,18 @@ function renderSheet() {
         ? '<button class="link" data-act="close-btn">Cancel</button><button class="btn gold" data-act="add">Add</button>'
         : '<button class="link danger" data-act="remove">Remove</button><button class="btn line" data-act="close-btn">Done</button>'}</div>
     </div></div>`;
+}
+
+// Updates the open sheet in place, so the entry animation does not replay and a date picker in use stays open.
+function refreshSheet() {
+  const b = S.sheet.book;
+  document.querySelectorAll('#sheet .seg button').forEach(el => el.classList.toggle('on', el.dataset.s === b.shelf));
+  document.querySelectorAll('#sheet input[type=date]').forEach(el => {
+    const v = b[el.dataset.f] || '';
+    if (el.value !== v) el.value = v;
+    el.classList.toggle('unset', !v);
+    el.nextElementSibling.hidden = !v;
+  });
 }
 
 function closeSheet() { S.sheet = null; renderSheet(); renderMain(); }
@@ -464,9 +579,9 @@ document.addEventListener('click', async e => {
     case 'month': $('#m' + t.dataset.m)?.scrollIntoView({ behavior: 'smooth', block: 'start' }); break;
     case 'open': { const b = byId(t.dataset.id); if (b) { S.sheet = { book: { ...b }, isNew: false }; renderSheet(); } break; }
     case 'pick': S.sheet = { book: draft(S.results[Number(t.dataset.i)]), isNew: true }; renderSheet(); break;
-    case 'manual': S.sheet = { book: draft({ title: S.q.trim() }), isNew: true }; renderSheet(); break;
-    case 'setshelf': setShelf(S.sheet.book, t.dataset.s); commit(); renderSheet(); break;
-    case 'cleardate': S.sheet.book[t.dataset.f] = null; commit(); renderSheet(); break;
+    case 'manual': S.sheet = { book: draft(manualFields(S.q.trim())), isNew: true }; renderSheet(); break;
+    case 'setshelf': setShelf(S.sheet.book, t.dataset.s); commit(); refreshSheet(); break;
+    case 'cleardate': S.sheet.book[t.dataset.f] = null; commit(); refreshSheet(); break;
     case 'add': {
       const b = S.sheet.book;
       b.title = b.title.trim(); b.author = b.author.trim();
@@ -493,7 +608,7 @@ document.addEventListener('change', e => {
   if (!f || e.target.type !== 'date' || !S.sheet?.book) return;
   S.sheet.book[f] = e.target.value || null;
   commit();
-  renderSheet();
+  refreshSheet();
 });
 document.addEventListener('keydown', e => {
   if (e.key === 'Escape' && S.sheet) closeSheet();

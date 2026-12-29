@@ -2,12 +2,12 @@
 
 Private reading log. Installable web app for iPhone and Android, hosted on GitHub Pages.
 
-Live: https://cjwichman.github.io/books/
-Demo with sample books and no account: https://cjwichman.github.io/books/?demo
+Live: https://www.caseyjwichman.com/books/
+Demo with sample books and no account: https://www.caseyjwichman.com/books/?demo
 
 ## What it does
 
-- Search by title or author (Open Library). Add by hand when a search misses.
+- Search by title, author, or both (Open Library). Joined and split words match, so "understory" finds "Under Story". Misspelled words do not match. Add by hand when a search misses.
 - Four shelves: Reading, To read, Read, DNF.
 - Start date, finish date, rating in half stars.
 - Library sorted by author or title.
@@ -26,7 +26,7 @@ Demo with sample books and no account: https://cjwichman.github.io/books/?demo
 1. Supabase SQL editor: run `schema.sql`.
 2. Google Cloud Console: create an OAuth client, type Web application. Authorized redirect URI: `https://sdbstvttikbudpldlxdx.supabase.co/auth/v1/callback`.
 3. Supabase, Authentication, Providers, Google: enable and paste the client ID and secret.
-4. Supabase, Authentication, URL Configuration: site URL `https://cjwichman.github.io/books/`.
+4. Supabase, Authentication, URL Configuration: site URL `https://www.caseyjwichman.com/books/`. Redirect URLs: the same address, `https://caseyjwichman.com/books/`, and `https://cjwichman.github.io/books/`.
 5. GitHub, Settings, Pages: deploy from branch `main`, folder `/`.
 
 ## Install on a phone

@@ -108,6 +108,7 @@ main { flex: 1; padding: 0 20px calc(var(--safe-b) + 96px); }
 .search input::placeholder { color: var(--muted); }
 .hint { color: var(--muted); font-size: 14px; padding: 18px 0; text-align: center; }
 .manual { display: block; width: 100%; text-align: center; color: var(--gold-soft); font-size: 14px; padding: 18px 0 8px; }
+.by-hand { display: block; max-width: 100%; margin: 4px auto 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* Year */
 .yearnav { display: flex; align-items: center; justify-content: space-between; padding: 2px 0 6px; }
