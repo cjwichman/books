@@ -9,7 +9,7 @@ Demo with sample books and no account: https://www.caseyjwichman.com/books/?demo
 
 - Search by title, author, or both (Open Library). Joined and split words match, so "understory" finds "Under Story". The last word can be unfinished. Misspelled words do not match. Add by hand when a search misses.
 - Four shelves: Reading, To read, Read, DNF.
-- Start date, finish date, rating in half stars.
+- Start date, finish date, rating in half stars. A finish date up to today moves a book to Read, and a start date moves it from To read to Reading.
 - Library sorted by author or title.
 - Year view: books finished per month, then the list by month. DNF books are not counted.
 - Export to CSV from the menu.

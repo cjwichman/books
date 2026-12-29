@@ -195,7 +195,7 @@ function libraryHtml() {
 }
 
 function bookRow(b, detail) {
-  const d = detail ?? [b.rating ? stars(b.rating) : '', b.shelf === 'read' || b.shelf === 'reading' ? esc(range(b)) : ''].filter(Boolean).join('');
+  const d = detail ?? [b.rating ? stars(b.rating) : '', b.shelf !== 'dnf' ? esc(range(b)) : ''].filter(Boolean).join('');
   return `<button class="row" data-act="open" data-id="${b.id}">
       ${cover(b)}
       <div class="meta"><div class="t">${esc(b.title)}</div><div class="a">${esc(b.author || '')}</div>${d ? `<div class="d">${d}</div>` : ''}</div>
@@ -478,6 +478,34 @@ function setShelf(b, shelf) {
   if (shelf === 'read' && !b.finished) b.finished = today();
 }
 
+// A finish date up to today means the book was read, and a start date up to today means reading has begun.
+// DNF is left alone, and so is a shelf picked by hand after the date was set.
+function shelfFromDates() {
+  const sheet = S.sheet, f = sheet?.dated;
+  if (!f) return;
+  sheet.dated = null;
+  const b = sheet.book, from = b.shelf;
+  const past = b[f] && b[f] >= '1900' && b[f] <= today();
+  if (!past || from === 'dnf' || from === 'read') return;
+  if (f === 'finished') b.shelf = 'read';
+  else if (from === 'tbr') b.shelf = 'reading';
+  if (b.shelf === from) return;
+  (sheet.moved ||= {})[f] = { from, to: b.shelf };
+  commit();
+  refreshSheet();
+}
+
+// Clearing a date undoes the move that the date caused.
+function clearDate(f) {
+  const { book: b, moved } = S.sheet;
+  b[f] = null;
+  S.sheet.dated = null;
+  if (moved?.[f]?.to === b.shelf) b.shelf = moved[f].from;
+  if (moved) delete moved[f];
+  commit();
+  refreshSheet();
+}
+
 function commit() { if (S.sheet && !S.sheet.isNew) S.sheet.book = put(S.sheet.book); }
 
 function renderSheet() {
@@ -540,7 +568,7 @@ function refreshSheet() {
   });
 }
 
-function closeSheet() { S.sheet = null; renderSheet(); renderMain(); }
+function closeSheet() { shelfFromDates(); S.sheet = null; renderSheet(); renderMain(); }
 
 /* ---------- Feedback ---------- */
 
@@ -675,9 +703,10 @@ document.addEventListener('click', async e => {
     case 'open': { const b = byId(t.dataset.id); if (b) { S.sheet = { book: { ...b }, isNew: false }; renderSheet(); } break; }
     case 'pick': S.sheet = { book: draft(S.results[Number(t.dataset.i)]), isNew: true }; renderSheet(); break;
     case 'manual': S.sheet = { book: draft(manualFields(S.q.trim())), isNew: true }; renderSheet(); break;
-    case 'setshelf': setShelf(S.sheet.book, t.dataset.s); commit(); refreshSheet(); break;
-    case 'cleardate': S.sheet.book[t.dataset.f] = null; commit(); refreshSheet(); break;
+    case 'setshelf': S.sheet.dated = null; S.sheet.moved = null; setShelf(S.sheet.book, t.dataset.s); commit(); refreshSheet(); break;
+    case 'cleardate': clearDate(t.dataset.f); break;
     case 'add': {
+      shelfFromDates();
       const b = S.sheet.book;
       b.title = b.title.trim(); b.author = b.author.trim();
       if (!b.title) { $('#sheet [data-f="title"]')?.focus(); break; }
@@ -702,10 +731,15 @@ document.addEventListener('input', e => {
 document.addEventListener('change', e => {
   const f = e.target.dataset?.f;
   if (!f || e.target.type !== 'date' || !S.sheet?.book) return;
-  S.sheet.book[f] = e.target.value || null;
+  if (!e.target.value) { clearDate(f); return; }
+  S.sheet.book[f] = e.target.value;
+  S.sheet.dated = f;
   commit();
   refreshSheet();
+  // A phone picker reports a date as soon as it opens and at each turn of the wheel, so the shelf waits until it closes.
+  if (matchMedia('(pointer: fine)').matches) shelfFromDates();
 });
+document.addEventListener('focusout', e => { if (e.target.type === 'date') shelfFromDates(); });
 document.addEventListener('keydown', e => {
   if (e.key === 'Escape' && S.sheet) closeSheet();
   if (e.key === 'Enter' && e.target.id === 'q') e.target.blur();
