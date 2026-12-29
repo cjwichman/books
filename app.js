@@ -196,9 +196,12 @@ function libraryHtml() {
 
 function bookRow(b, detail) {
   const d = detail ?? [b.rating ? stars(b.rating) : '', b.shelf !== 'dnf' ? esc(range(b)) : ''].filter(Boolean).join('');
+  // Only the All list mixes shelves, so only its rows say which shelf a book is on.
+  const tag = S.view === 'library' && S.shelf === 'all' ? `<span class="tag">${SHELVES.find(([k]) => k === b.shelf)?.[1] || ''}</span>` : '';
   return `<button class="row" data-act="open" data-id="${b.id}">
       ${cover(b)}
       <div class="meta"><div class="t">${esc(b.title)}</div><div class="a">${esc(b.author || '')}</div>${d ? `<div class="d">${d}</div>` : ''}</div>
+      ${tag}
     </button>`;
 }
 
