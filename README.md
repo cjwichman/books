@@ -7,7 +7,7 @@ Demo with sample books and no account: https://www.caseyjwichman.com/books/?demo
 
 ## What it does
 
-- Search by title, author, or both (Open Library). Joined and split words match, so "understory" finds "Under Story". The last word can be unfinished. When Open Library finds nothing or stalls, Google Books is searched too, and it finds most misspelled titles and names. Add by hand when a search misses.
+- Search by title, author, or both (Open Library and Google Books, asked together). Joined and split words match, so "understory" finds "Under Story". The last word can be unfinished. Google Books finds most misspelled titles and names. Add by hand when a search misses.
 - Four shelves: Reading, To read, Read, DNF.
 - Start date, finish date, rating in half stars. A finish date up to today moves a book to Read, and a start date moves it from To read to Reading. Dates in the future, or a finish before the start, are turned down.
 - Library sorted by author or title. Read is sorted by finish date, newest first, unless changed.
@@ -49,7 +49,7 @@ Demo with sample books and no account: https://www.caseyjwichman.com/books/?demo
 ## Files
 
 - `index.html`, `app.css`, `app.js`: the app. No build step.
-- `config.js`: Supabase URL and publishable key. Google Books key for the backup search, restricted to this site in Google Cloud.
+- `config.js`: Supabase URL and publishable key. Google Books key, restricted to this site in Google Cloud, and the daily limit on Google Books requests per device.
 - `schema.sql`: table, policies, grants.
 - `sw.js`, `manifest.webmanifest`, `icons/`: home-screen install and offline shell.
 - `fonts/`: Instrument Sans (SIL Open Font License). `vendor/supabase.js`: supabase-js 2.121.0.
