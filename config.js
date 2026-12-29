@@ -8,6 +8,7 @@ window.BOOKS_CONFIG = {
   googleRedirect: 'https://www.caseyjwichman.com/books/',
   // Formspree endpoint that emails feedback to the owner. The menu item is hidden while this is empty.
   feedbackUrl: 'https://formspree.io/f/mqpbndpe',
-  // Optional. A Google Books API key adds a second search source. Leave empty to search Open Library only.
-  googleBooksKey: ''
+  // Google Books API key, used when Open Library finds nothing or stalls. The key works only from www.caseyjwichman.com,
+  // so it is safe to publish. Leave empty to search Open Library only.
+  googleBooksKey: 'AIzaSyDawt4fD8NdM-twtiWyqRNS6oA2Snncl08'
 };

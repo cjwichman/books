@@ -18,7 +18,7 @@ self.addEventListener('activate', e => {
 
 self.addEventListener('fetch', e => {
   const url = new URL(e.request.url);
-  if (url.hostname === 'covers.openlibrary.org') {
+  if (url.hostname === 'covers.openlibrary.org' || url.hostname === 'books.google.com') {
     e.respondWith(caches.open(COVERS).then(c => c.match(url.href)).then(r => r || fetch(e.request)));
     return;
   }

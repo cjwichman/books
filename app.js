@@ -195,11 +195,13 @@ function saveCovers() {
   coverTimer = setTimeout(async () => {
     try {
       const cache = await caches.open(COVER_CACHE);
-      const want = new Set(live().map(b => b.cover_url).filter(u => u?.startsWith('https://covers.openlibrary.org/')));
+      const want = new Set(live().map(b => b.cover_url || '').filter(u => /^https:\/\/(covers\.openlibrary\.org|books\.google\.com)\//.test(u)));
       const have = new Set((await cache.keys()).map(r => r.url));
       await Promise.all([...have].filter(u => !want.has(u)).map(u => cache.delete(u)));
       const missing = [...want].filter(u => !have.has(u));
-      let blind = 100 - have.size;
+      if (!missing.length) return;
+      const saved = await Promise.all([...have].map(u => cache.match(u)));
+      let blind = 100 - saved.filter(res => res?.type === 'opaque').length;
       const next = async () => {
         for (let u; navigator.onLine && (u = missing.shift());) {
           let res = await fetch(u).catch(() => null);
@@ -388,31 +390,52 @@ function onSearchInput(v) {
   if (v.trim().length < 2) { searchSeq++; S.results = []; S.searching = false; renderResults(); return; }
   S.searching = true;
   // Books already fetched for earlier keystrokes are matched right away.
-  const known = merge([], v);
+  const known = merge([], v).rows;
   if (known.length) S.results = known;
   renderResults();
   searchTimer = setTimeout(runSearch, 260);
 }
 
+// Google Books steps in when Open Library has no book with every typed word, or has none yet after this long.
+const GOOGLE_AFTER = 2500;
+let googleTimer = 0, googleOff = false;
 function runSearch() {
   const q = S.q.trim(), seq = ++searchSeq;
   searchCtl?.abort();
   searchCtl = new AbortController();
-  const signal = searchCtl.signal;
-  const jobs = queries(q).map(x => openLibrary(x, signal));
-  if (CFG.googleBooksKey) jobs.push(googleBooks(q, signal));
-  const slots = jobs.map(() => null);
-  let left = jobs.length, failed = 0;
-  if (!left) { S.results = []; S.searching = false; S.searchFailed = false; renderResults(); return; }
-  jobs.forEach((job, i) => job.then(r => { slots[i] = r; }, () => { failed++; }).finally(() => {
-    if (seq !== searchSeq) return;
-    left--;
+  clearTimeout(googleTimer);
+  const signal = searchCtl.signal, slots = [];
+  let left = 0, failed = 0, complete = false, asked = !CFG.googleBooksKey || q.length < 4;
+  const show = () => {
     const found = merge(slots, q);
+    complete = found.complete;
     // Earlier results stay up until there is something to replace them with.
-    if (found.length || !left) S.results = found;
+    if (found.rows.length || !left) S.results = found.rows;
     S.searching = left > 0;
     S.searchFailed = failed > 0;
     renderResults();
+  };
+  const askGoogle = () => {
+    if (asked || googleOff || complete || seq !== searchSeq) return;
+    asked = true;
+    // The plain search forgives misspellings. After a stall the title may well be right, so it is also searched as typed.
+    const asks = left ? [q, `intitle:"${q.replace(/"/g, '')}"`] : [q];
+    left += asks.length;
+    asks.forEach(x => googleBooks(x, signal).then(r => slots.push(r), () => {}).finally(() => {
+      if (seq !== searchSeq) return;
+      left--;
+      show();
+    }));
+  };
+  const jobs = queries(q).map(x => openLibrary(x, signal));
+  left = jobs.length;
+  if (!left) { show(); return; }
+  googleTimer = setTimeout(askGoogle, GOOGLE_AFTER);
+  jobs.forEach(job => job.then(r => slots.push(r), () => { failed++; }).finally(() => {
+    if (seq !== searchSeq) return;
+    left--;
+    if (!left) { complete = merge(slots, q).complete; askGoogle(); }
+    show();
   }));
 }
 
@@ -502,28 +525,63 @@ async function openLibrary(query, signal) {
 }
 
 async function googleBooks(q, signal) {
-  const url = 'https://www.googleapis.com/books/v1/volumes?maxResults=10&printType=books&fields=items(id,volumeInfo(title,authors,publishedDate,imageLinks/thumbnail))&key='
+  const id = 'google ' + q;
+  if (searchCache.has(id)) return searchCache.get(id);
+  const url = 'https://www.googleapis.com/books/v1/volumes?maxResults=20&printType=books&fields=items(id,volumeInfo(title,authors,publishedDate,imageLinks/thumbnail))&key='
     + encodeURIComponent(CFG.googleBooksKey) + '&q=' + encodeURIComponent(q);
-  const res = await fetch(url, { signal });
-  if (!res.ok) throw new Error(res.status);
-  return ((await res.json()).items || []).map(v => ({
-    source: 'googlebooks', source_id: v.id, title: v.volumeInfo.title,
-    author: (v.volumeInfo.authors || []).slice(0, 2).join(', '),
-    cover_url: v.volumeInfo.imageLinks?.thumbnail?.replace(/^http:/, 'https:') || null,
-    year: (v.volumeInfo.publishedDate || '').slice(0, 4), weight: 0
-  }));
+  const ctl = new AbortController(), stop = () => ctl.abort();
+  signal.addEventListener('abort', stop);
+  const limit = setTimeout(stop, 5000);
+  try {
+    const res = await fetch(url, { signal: ctl.signal });
+    // A refused key or a used-up quota will not recover soon, so this visit does without Google Books.
+    if (res.status === 403 || res.status === 429) googleOff = true;
+    if (!res.ok) throw new Error(res.status);
+    const rows = ((await res.json()).items || []).map((v, i) => ({
+      source: 'googlebooks', source_id: v.id,
+      title: (v.volumeInfo.title || '').replace(/\s*[:(-]\s*(an? (novel|memoir|gma book club pick|read with jenna pick)|[^:(]*book club[^:(]*)\)?$/i, ''),
+      author: (v.volumeInfo.authors || []).slice(0, 2).join(', '), authors: (v.volumeInfo.authors || []).join(' '),
+      cover_url: v.volumeInfo.imageLinks?.thumbnail?.replace(/^http:/, 'https:').replace('&edge=curl', '') || null,
+      year: (v.volumeInfo.publishedDate || '').slice(0, 4), weight: 20 - i
+    }));
+    if (searchCache.size >= 30) searchCache.delete(searchCache.keys().next().value);
+    searchCache.set(id, rows);
+    return rows;
+  } finally {
+    clearTimeout(limit);
+    signal.removeEventListener('abort', stop);
+  }
 }
 
 const MINOR = new Set(['a', 'an', 'and', 'by', 'in', 'of', 'the', 'to']);
 const tokens = s => norm(String(s || '').replace(/['’]/g, '')).split(' ').filter(Boolean);
 const pairsOf = w => w.slice(1).map((x, i) => w[i] + x);
 
+// True when two words differ by a typing slip: one letter in a word of four to six, two in a longer one.
+// Swapped neighbors count as one.
+function nearly(a, b) {
+  const most = a.length < 4 ? 0 : a.length < 7 ? 1 : 2;
+  if (!most || Math.abs(a.length - b.length) > most) return false;
+  let before = [], row = Array.from({ length: b.length + 1 }, (_, i) => i);
+  for (let i = 1; i <= a.length; i++) {
+    const next = [i];
+    for (let j = 1; j <= b.length; j++) {
+      next[j] = Math.min(row[j] + 1, next[j - 1] + 1, row[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+      if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) next[j] = Math.min(next[j], before[j - 2] + 1);
+    }
+    before = row;
+    row = next;
+  }
+  return row[b.length] <= most;
+}
+
 // Compares each typed word with the title and author together. Returns the share of words found and a rank.
 function rate(r, words, now) {
   r.words ||= [tokens(r.title), tokens(r.authors ?? r.author)];
   const [title, author] = r.words;
   const titleJoined = pairsOf(title), typedJoined = pairsOf(words);
-  const hit = (list, w) => list.includes(w) ? 1 : list.some(x => x.startsWith(w)) ? (w === words[words.length - 1] ? 0.9 : 0.7) : 0;
+  const hit = (list, w) => list.includes(w) ? 1 : list.some(x => x.startsWith(w)) ? (w === words[words.length - 1] ? 0.9 : 0.7)
+    : r.source === 'googlebooks' && list.some(x => nearly(w, x)) ? 0.6 : 0;
   const inTitle = words.map((w, i) => Math.max(hit(title, w), hit(titleJoined, w),
     ...[typedJoined[i - 1], typedJoined[i]].map(j => j && title.includes(j) ? 1 : 0)));
   const inAuthor = words.map(w => hit(author, w));
@@ -534,14 +592,15 @@ function rate(r, words, now) {
   const found = need.filter(i => inTitle[i] || inAuthor[i] || foreign).length / need.length;
   const strength = need.reduce((sum, i) => sum + Math.max(inTitle[i], inAuthor[i], foreign ? 0.7 : 0), 0) / need.length;
   const typed = words.join('');
-  const covered = title.filter((t, i) => words.some(w => t.startsWith(w)) || typedJoined.includes(t)
+  const covered = title.filter((t, i) => words.some(w => t.startsWith(w) || (r.source === 'googlebooks' && nearly(w, t))) || typedJoined.includes(t)
     || words.includes(titleJoined[i]) || words.includes(titleJoined[i - 1])).length / (title.length || 1);
   const whole = title.join('').replace(/^the/, '');
   const exact = whole && typed.replace(/^the/, '').startsWith(whole) ? 4 : 0;
   const asTyped = words.join(' ').startsWith(title.join(' ')) ? 4 : 0;
   const bare = w => w.join(' ').replace(/^(the|a|an) /, '');
   const inOrder = bare(title).startsWith(bare(words)) ? 8 : (' ' + bare(title)).includes(' ' + bare(words)) ? 4 : 0;
-  const recent = Number(r.year) >= new Date().getFullYear() - 1 ? 2 : 0;
+  // Google Books gives the year of an edition, which says nothing about how new the book is.
+  const recent = r.source !== 'googlebooks' && Number(r.year) >= new Date().getFullYear() - 1 ? 2 : 0;
   return { found, rank: strength * 10 + covered * 6 + exact + asTyped + inOrder + recent + Math.log10(1 + r.weight) * 5 + (r.cover_url ? 1 : 0) };
 }
 
@@ -559,7 +618,8 @@ function ownMatches(q) {
 }
 
 // One entry per title and author, best match first. Books fetched for earlier searches count when they contain every
-// typed word. Partial matches come only from this search, and only when nothing contains every typed word.
+// typed word. Partial matches come only from this search, and only when nothing contains every typed word, in which
+// case complete is false.
 function merge(slots, q) {
   const seen = new Map();
   const fresh = slots.filter(Boolean).flat(), current = new Set();
@@ -578,10 +638,15 @@ function merge(slots, q) {
   fresh.forEach(r => add(r, true));
   pool.forEach(r => add(r, false));
   const words = typedWords(q);
-  if (!words.length) return fresh.slice(0, 20);
+  if (!words.length) return { rows: fresh.slice(0, 20), complete: true };
   const rated = [...seen.values()].map(r => ({ r, ...rate(r, words, current.has(r.key)) }));
   const full = rated.filter(x => x.found === 1);
-  return (full.length ? full : rated.filter(x => x.found >= 0.5 && current.has(x.r.key))).sort((a, b) => b.rank - a.rank).map(x => x.r).slice(0, 20);
+  const rows = (full.length ? full : rated.filter(x => x.found >= 0.5 && current.has(x.r.key))).sort((a, b) => b.rank - a.rank).map(x => x.r);
+  // Google Books often adds a subtitle or lists more editions, so its entries give way to the same book listed above.
+  const main = x => norm(x.title.split(/[:(]/)[0]) + '|' + lastName(x.author);
+  const known = new Set(rows.filter(x => x.source !== 'googlebooks').map(main));
+  const once = rows.filter(x => x.source !== 'googlebooks' || (!known.has(main(x)) && known.add(main(x))));
+  return { rows: once.slice(0, 20), complete: full.length > 0 };
 }
 
 /* ---------- Book sheet ---------- */
