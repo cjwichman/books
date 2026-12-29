@@ -21,6 +21,7 @@ Demo with sample books and no account: https://www.caseyjwichman.com/books/?demo
 - Supabase project `sdbstvttikbudpldlxdx`, table `public.books`. One row per book per user.
 - Row-level security restricts every query to the signed-in user's rows. The project owner can still read all rows in the dashboard.
 - Each phone keeps a full copy in local storage. Changes made offline are queued and sent on reconnect. A gold dot in the header marks unsent changes.
+- Covers of library books are saved on each device, so they show at once and offline.
 - Removing a book sets `deleted = true` so the removal reaches other devices.
 
 ## Setup, once

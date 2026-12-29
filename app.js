@@ -56,6 +56,7 @@ function put(book) {
   saveLocal();
   renderDot();
   flush();
+  saveCovers();
   return b;
 }
 
@@ -99,6 +100,7 @@ async function pull() {
     S.books = merged;
     saveLocal();
     renderMain();
+    saveCovers();
   } catch { /* offline */ }
 }
 const normalizeRow = r => ({ ...r, rating: r.rating == null ? null : Number(r.rating) });
@@ -120,9 +122,76 @@ const titleKey = t => norm(t).replace(/^(the|a|an) /, '');
 function hue(s) { let h = 0; for (const c of String(s)) h = (h * 31 + c.charCodeAt(0)) >>> 0; return [150, 165, 42, 28, 190, 120, 12][h % 7]; }
 
 function cover(b, cls = '') {
-  const img = b.cover_url ? `<img src="${esc(b.cover_url)}" alt="" loading="lazy" onerror="this.remove()">` : '';
+  const img = b.cover_url ? `<img data-src="${esc(b.cover_url)}" alt="">` : '';
   return `<div class="cover ${cls}" style="--h:${hue(b.title)}"><span>${esc(b.title)}</span>${img}</div>`;
 }
+const COVER_CACHE = 'books-covers-v1';   // Also named in sw.js.
+
+// Lists are redrawn as text, so images already on screen are kept here and put back instead of being loaded again.
+const images = new Map();
+function newImage(src, lazy) {
+  const img = new Image();
+  img.alt = '';
+  if (lazy) img.loading = 'lazy'; else img.decoding = 'sync';
+  img.onerror = () => {
+    images.delete(src);
+    img.remove();
+    // A failed download may have been saved. Dropping it lets the next visit try again.
+    if (navigator.onLine) window.caches?.open(COVER_CACHE).then(c => c.delete(src)).catch(() => {});
+  };
+  img.src = src;
+  return img;
+}
+function showCovers(root) {
+  root.querySelectorAll('img[data-src]').forEach((slot, i) => {
+    const src = slot.dataset.src;
+    let img = images.get(src);
+    if (!img || img.isConnected) {
+      img = newImage(src, i > 11);
+      if (!images.has(src)) images.set(src, img);
+    }
+    slot.replaceWith(img);
+  });
+  if (images.size > 600) for (const [src, img] of images) if (!img.isConnected) images.delete(src);
+}
+
+// Loads the covers for the first screen before it is drawn, waiting only briefly.
+function firstCovers() {
+  const list = S.view === 'library' ? libraryBooks().slice(0, 10).filter(b => b.cover_url) : [];
+  const ready = list.map(b => {
+    const img = newImage(b.cover_url);
+    images.set(b.cover_url, img);
+    return img.decode().catch(() => {});
+  });
+  return Promise.race([Promise.all(ready), new Promise(ok => setTimeout(ok, 250))]);
+}
+
+// Saves the covers of library books on the device, where sw.js finds them, and drops those no longer needed.
+let coverTimer = 0;
+function saveCovers() {
+  if (!window.caches || S.demo) return;
+  clearTimeout(coverTimer);
+  coverTimer = setTimeout(async () => {
+    try {
+      const cache = await caches.open(COVER_CACHE);
+      const want = new Set(live().map(b => b.cover_url).filter(u => u?.startsWith('https://covers.openlibrary.org/')));
+      const have = new Set((await cache.keys()).map(r => r.url));
+      await Promise.all([...have].filter(u => !want.has(u)).map(u => cache.delete(u)));
+      const missing = [...want].filter(u => !have.has(u));
+      let blind = 100 - have.size;
+      const next = async () => {
+        for (let u; navigator.onLine && (u = missing.shift());) {
+          let res = await fetch(u).catch(() => null);
+          // Without permission to read the image it can still be stored, but Chrome counts several MB for each one.
+          if (!res && blind-- > 0) res = await fetch(u, { mode: 'no-cors' }).catch(() => null);
+          if (res && (res.ok || res.type === 'opaque')) await cache.put(u, res);
+        }
+      };
+      await Promise.all([next(), next(), next(), next()]);
+    } catch { /* storage full or blocked, covers load from the network */ }
+  }, 1000);
+}
+
 function stars(v, cls = '') {
   const five = STAR.repeat(5);
   return `<span class="stars ${cls}">${five}<span class="fill" style="width:${(v || 0) * 20}%">${five}</span></span>`;
@@ -170,22 +239,25 @@ function renderMain() {
   const main = $('#main'); if (!main) return;
   $('#title').textContent = { library: 'Library', add: 'Add', year: 'Year' }[S.view];
   document.querySelectorAll('.tab').forEach(t => t.classList.toggle('on', t.dataset.v === S.view && S.view !== 'add'));
-  if (S.view === 'library') main.innerHTML = libraryHtml();
-  else if (S.view === 'year') main.innerHTML = yearHtml();
+  if (S.view === 'library') { main.innerHTML = libraryHtml(); showCovers(main); }
+  else if (S.view === 'year') { main.innerHTML = yearHtml(); showCovers(main); }
   else if (!$('#q')) { main.innerHTML = addHtml(); renderResults(); setTimeout(() => $('#q')?.focus(), 50); }
   else renderResults();
 }
 
 /* ---------- Library ---------- */
 
+function libraryBooks() {
+  const k = S.sort === 'author' ? b => lastName(b.author) + ' ' + titleKey(b.title) : b => titleKey(b.title);
+  return live().filter(b => S.shelf === 'all' || b.shelf === S.shelf).sort((a, b) => k(a).localeCompare(k(b)));
+}
+
 function libraryHtml() {
   const all = live();
   const count = s => all.filter(b => b.shelf === s).length;
   const chips = SHELVES.map(([k, label]) => `<button class="chip ${S.shelf === k ? 'on' : ''}" data-act="shelf" data-s="${k}">${label}<b>${count(k)}</b></button>`).join('')
     + `<button class="chip ${S.shelf === 'all' ? 'on' : ''}" data-act="shelf" data-s="all">All<b>${all.length}</b></button>`;
-  const list = all.filter(b => S.shelf === 'all' || b.shelf === S.shelf);
-  const k = S.sort === 'author' ? b => lastName(b.author) + ' ' + titleKey(b.title) : b => titleKey(b.title);
-  list.sort((a, b) => k(a).localeCompare(k(b)));
+  const list = libraryBooks();
   const sort = `<div class="sortrow">
       <button class="${S.sort === 'author' ? 'on' : ''}" data-act="sort" data-s="author">Author</button>
       <button class="${S.sort === 'title' ? 'on' : ''}" data-act="sort" data-s="title">Title</button>
@@ -270,6 +342,7 @@ function renderResults() {
   const state = !S.searching && !S.results.length ? `<p class="hint">${S.searchFailed ? 'Search is unavailable' : 'No matches'}</p>` : '';
   const none = !S.searching && !S.results.length;
   el.innerHTML = rows + state + `<button class="${none ? 'btn gold by-hand' : 'manual'}" data-act="manual">Add “${esc(q)}” by hand</button>`;
+  showCovers(el);
 }
 
 // "Title by Author" fills both fields, unless "by" may belong to the title.
@@ -559,6 +632,7 @@ function renderSheet() {
         ? '<button class="link" data-act="close-btn">Cancel</button><button class="btn gold" data-act="add">Add</button>'
         : '<button class="link danger" data-act="remove">Remove</button><button class="btn line" data-act="close-btn">Done</button>'}</div>
     </div></div>`;
+  showCovers(el);
 }
 
 // Updates the open sheet in place, so the entry animation does not replay and a date picker in use stays open.
@@ -794,12 +868,14 @@ function googleReply() {
 
 /* ---------- Start ---------- */
 
-function onSession(session) {
+async function onSession(session) {
   const u = session?.user || null;
   if (u && S.user && u.id === S.user.id) return;
   if (!u) { S.user = null; S.books = []; S.outbox = {}; S.note = ''; renderGate(); return; }
   S.user = { id: u.id, email: u.email };
   loadLocal();
+  await firstCovers();
+  if (S.user?.id !== u.id) return;
   renderApp();
   sync();
 }

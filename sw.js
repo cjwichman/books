@@ -1,6 +1,8 @@
 // Offline shell. Same-origin files are fetched from the network first and fall back to the cache.
-// Requests to other origins (Supabase, Open Library, covers) pass through untouched.
+// Covers come from the saved copies that app.js keeps for books in the library. Other covers, and requests to
+// Supabase and Open Library, go to the network untouched.
 const CACHE = 'books-shell-v1';
+const COVERS = 'books-covers-v1';
 const SHELL = ['./', 'index.html', 'app.css', 'app.js', 'config.js', 'vendor/supabase.js',
   'fonts/instrument-sans-latin-wght-normal.woff2', 'manifest.webmanifest', 'icons/icon-192.png', 'icons/speckle-dark.png', 'icons/speckle-light.png'];
 
@@ -10,12 +12,16 @@ self.addEventListener('install', e => {
 
 self.addEventListener('activate', e => {
   e.waitUntil(caches.keys()
-    .then(keys => Promise.all(keys.filter(k => k !== CACHE).map(k => caches.delete(k))))
+    .then(keys => Promise.all(keys.filter(k => k !== CACHE && k !== COVERS).map(k => caches.delete(k))))
     .then(() => self.clients.claim()));
 });
 
 self.addEventListener('fetch', e => {
   const url = new URL(e.request.url);
+  if (url.hostname === 'covers.openlibrary.org') {
+    e.respondWith(caches.open(COVERS).then(c => c.match(url.href)).then(r => r || fetch(e.request)));
+    return;
+  }
   if (e.request.method !== 'GET' || url.origin !== location.origin) return;
   e.respondWith(
     fetch(e.request).then(res => {
