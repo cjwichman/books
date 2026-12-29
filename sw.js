@@ -2,7 +2,7 @@
 // Requests to other origins (Supabase, Open Library, covers) pass through untouched.
 const CACHE = 'books-shell-v1';
 const SHELL = ['./', 'index.html', 'app.css', 'app.js', 'config.js', 'vendor/supabase.js',
-  'fonts/instrument-sans-latin-wght-normal.woff2', 'manifest.webmanifest', 'icons/icon-192.png'];
+  'fonts/instrument-sans-latin-wght-normal.woff2', 'manifest.webmanifest', 'icons/icon-192.png', 'icons/speckle-dark.png', 'icons/speckle-light.png'];
 
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL)).then(() => self.skipWaiting()));

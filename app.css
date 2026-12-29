@@ -23,6 +23,7 @@
   --danger: #c9735f;
   --gold-text: #c8a04a;
   --star-off: #2f4d3a;
+  --speckle: url('icons/speckle-dark.png');
   --safe-t: env(safe-area-inset-top, 0px);
   --safe-b: env(safe-area-inset-bottom, 0px);
   color-scheme: dark;
@@ -38,6 +39,7 @@
   --danger: #a5432e;
   --gold-text: #7a5a12;
   --star-off: #d6d2c0;
+  --speckle: url('icons/speckle-light.png');
   color-scheme: light;
 }
 /* An installed iPhone app always draws the status bar in white, so the strip behind it stays dark. */
@@ -46,7 +48,7 @@
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
 html, body { height: 100%; }
 body {
-  margin: 0; background: var(--bg); color: var(--text);
+  margin: 0; background: var(--bg) var(--speckle) 0 0 / 360px; color: var(--text);
   font: 400 16px/1.35 'Instrument Sans', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
   -webkit-font-smoothing: antialiased; overscroll-behavior-y: none;
 }
@@ -123,7 +125,7 @@ main { flex: 1; padding: 0 20px calc(var(--safe-b) + 96px); }
 .keyboard .tabs { visibility: hidden; opacity: 0; }
 
 /* Search */
-.search { position: sticky; top: calc(var(--safe-t) + 60px); z-index: 4; background: var(--bg); padding: 4px 0 10px; }
+.search { position: sticky; top: calc(var(--safe-t) + 60px); z-index: 4; background: var(--bg) var(--speckle) 0 0 / 360px; padding: 4px 0 10px; }
 .search input { width: 100%; height: 48px; border-radius: 12px; border: 1px solid var(--line); background: var(--surface); padding: 0 16px; font-size: 17px; outline: none; }
 .search input:focus { border-color: var(--gold); }
 .search input::placeholder { color: var(--muted); }
