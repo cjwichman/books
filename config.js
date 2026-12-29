@@ -7,7 +7,7 @@ window.BOOKS_CONFIG = {
   googleClientId: '240961856409-jrl3tkem4n7ck4486e87thdljmek5297.apps.googleusercontent.com',
   googleRedirect: 'https://www.caseyjwichman.com/books/',
   // Formspree endpoint that emails feedback to the owner. The menu item is hidden while this is empty.
-  feedbackUrl: '',
+  feedbackUrl: 'https://formspree.io/f/mqpbndpe',
   // Optional. A Google Books API key adds a second search source. Leave empty to search Open Library only.
   googleBooksKey: ''
 };
