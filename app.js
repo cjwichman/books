@@ -28,6 +28,7 @@ const S = {
   view: 'library',
   shelf: 'reading',
   sort: 'author',
+  readSort: 'date',      // The Read shelf keeps its own order
   year: new Date().getFullYear(),
   sheet: null,           // { book, isNew } or { menu: true }
   q: '',
@@ -44,7 +45,7 @@ let sb = null;
 const key = name => `books.${name}.${S.user.id}`;
 function loadLocal() { S.books = store.get(key('data'), []); S.outbox = store.get(key('outbox'), {}); }
 function saveLocal() { store.set(key('data'), S.books); store.set(key('outbox'), S.outbox); }
-function saveUi() { store.set('books.ui', { shelf: S.shelf, sort: S.sort, view: S.view === 'add' ? 'library' : S.view }); }
+function saveUi() { store.set('books.ui', { shelf: S.shelf, sort: S.sort, readSort: S.readSort, view: S.view === 'add' ? 'library' : S.view }); }
 const live = () => S.books.filter(b => !b.deleted);
 const byId = id => S.books.find(b => b.id === id);
 
@@ -62,17 +63,30 @@ function put(book) {
 
 /* ---------- Sync ---------- */
 
+// True only while the server would answer as the person whose library is open.
+let syncTimer = 0;
+async function signedInAs(id) {
+  const { data } = await sb.auth.getSession();
+  const yes = !!id && data.session?.user.id === id && S.user?.id === id;
+  // The sign-in could not be renewed yet, so the whole sync is tried again shortly.
+  clearTimeout(syncTimer);
+  if (!yes && S.user && navigator.onLine) syncTimer = setTimeout(sync, 10000);
+  return yes;
+}
+
 let flushing = false;
 async function flush() {
   if (!sb || !S.user || flushing || !navigator.onLine) return;
   const ids = Object.keys(S.outbox);
   if (!ids.length) return;
   flushing = true;
+  const owner = S.user.id;
   try {
+    if (!await signedInAs(owner)) { flushing = false; return; }
     const rows = ids.map(byId).filter(Boolean).map(b => Object.fromEntries(FIELDS.map(f => [f, b[f] ?? null])));
     rows.forEach(r => { r.deleted = !!r.deleted; });
     const { error } = await sb.from('books').upsert(rows);
-    if (!error) {
+    if (!error && S.user?.id === owner) {
       rows.forEach(r => { if (S.outbox[r.id] === r.updated_at) delete S.outbox[r.id]; });
       ids.filter(id => !byId(id)).forEach(id => delete S.outbox[id]);
       saveLocal();
@@ -80,12 +94,14 @@ async function flush() {
   } catch { /* offline, retried on the next trigger */ }
   flushing = false;
   renderDot();
-  if (Object.keys(S.outbox).length && navigator.onLine) setTimeout(flush, 4000);
+  if (S.user && Object.keys(S.outbox).length && navigator.onLine) setTimeout(flush, 4000);
 }
 
 async function pull() {
   if (!sb || !S.user || !navigator.onLine) return;
+  const owner = S.user.id;
   try {
+    if (!await signedInAs(owner)) return;
     const remote = [];
     for (let from = 0; ; from += 1000) {
       const { data, error } = await sb.from('books').select(FIELDS.join(',')).range(from, from + 999);
@@ -93,6 +109,8 @@ async function pull() {
       remote.push(...data);
       if (data.length < 1000) break;
     }
+    // Removed books stay on the server as marked rows, so an empty answer for a library that has synced is a fault.
+    if (S.user?.id !== owner || (!remote.length && S.books.some(b => !S.outbox[b.id]))) return;
     const local = new Map(S.books.map(b => [b.id, b]));
     const seen = new Set();
     const merged = remote.map(r => { seen.add(r.id); return S.outbox[r.id] ? local.get(r.id) : normalizeRow(r); });
@@ -113,9 +131,12 @@ function shortDate(iso, withYear) {
   const p = parts(iso); if (!p) return '';
   return `${MONTHS[p[1] - 1].slice(0, 3)} ${p[2]}${withYear ? ', ' + p[0] : ''}`;
 }
-function range(b) {
-  if (b.started && b.finished) return `${shortDate(b.started)} – ${shortDate(b.finished)}`;
-  return shortDate(b.finished || b.started);
+// Years other than the given one are written out.
+function range(b, year = new Date().getFullYear()) {
+  const one = d => shortDate(d, parts(d)[0] !== year);
+  if (!b.started || !b.finished) return b.finished || b.started ? one(b.finished || b.started) : '';
+  const sameYear = parts(b.started)[0] === parts(b.finished)[0];
+  return `${sameYear ? shortDate(b.started) : one(b.started)} – ${one(b.finished)}`;
 }
 const lastName = a => { const first = String(a || '').split(',')[0].trim().split(/\s+/); return norm(first[first.length - 1] + ' ' + first.slice(0, -1).join(' ')); };
 const titleKey = t => norm(t).replace(/^(the|a|an) /, '');
@@ -247,9 +268,12 @@ function renderMain() {
 
 /* ---------- Library ---------- */
 
+const sortKey = () => S.shelf === 'read' ? 'readSort' : 'sort';
 function libraryBooks() {
-  const k = S.sort === 'author' ? b => lastName(b.author) + ' ' + titleKey(b.title) : b => titleKey(b.title);
-  return live().filter(b => S.shelf === 'all' || b.shelf === S.shelf).sort((a, b) => k(a).localeCompare(k(b)));
+  const sort = S[sortKey()];
+  const k = sort === 'author' ? b => lastName(b.author) + ' ' + titleKey(b.title) : b => titleKey(b.title);
+  return live().filter(b => S.shelf === 'all' || b.shelf === S.shelf)
+    .sort((a, b) => (sort === 'date' ? (b.finished || '').localeCompare(a.finished || '') : 0) || k(a).localeCompare(k(b)));
 }
 
 function libraryHtml() {
@@ -258,18 +282,18 @@ function libraryHtml() {
   const chips = SHELVES.map(([k, label]) => `<button class="chip ${S.shelf === k ? 'on' : ''}" data-act="shelf" data-s="${k}">${label}<b>${count(k)}</b></button>`).join('')
     + `<button class="chip ${S.shelf === 'all' ? 'on' : ''}" data-act="shelf" data-s="all">All<b>${all.length}</b></button>`;
   const list = libraryBooks();
-  const sort = `<div class="sortrow">
-      <button class="${S.sort === 'author' ? 'on' : ''}" data-act="sort" data-s="author">Author</button>
-      <button class="${S.sort === 'title' ? 'on' : ''}" data-act="sort" data-s="title">Title</button>
-    </div>`;
+  const orders = [['author', 'Author'], ['title', 'Title']];
+  if (S.shelf === 'read') orders.unshift(['date', 'Date']);
+  const sort = `<div class="sortrow">${orders.map(([k, label]) =>
+    `<button class="${S[sortKey()] === k ? 'on' : ''}" data-act="sort" data-s="${k}">${label}</button>`).join('')}</div>`;
   return `<div class="bar">${chips}</div>${list.length > 1 ? sort : ''}
     ${list.length ? list.map(b => bookRow(b)).join('') : '<p class="empty">Nothing here yet</p>'}`;
 }
 
-function bookRow(b, detail) {
+function bookRow(b, detail, tagged = S.view === 'library' && S.shelf === 'all') {
   const d = detail ?? [b.rating ? stars(b.rating) : '', b.shelf !== 'dnf' ? esc(range(b)) : ''].filter(Boolean).join('');
-  // Only the All list mixes shelves, so only its rows say which shelf a book is on.
-  const tag = S.view === 'library' && S.shelf === 'all' ? `<span class="tag">${SHELVES.find(([k]) => k === b.shelf)?.[1] || ''}</span>` : '';
+  // Lists that mix shelves say which shelf a book is on.
+  const tag = tagged ? `<span class="tag">${SHELVES.find(([k]) => k === b.shelf)?.[1] || ''}</span>` : '';
   return `<button class="row" data-act="open" data-id="${b.id}">
       ${cover(b)}
       <div class="meta"><div class="t">${esc(b.title)}</div><div class="a">${esc(b.author || '')}</div>${d ? `<div class="d">${d}</div>` : ''}</div>
@@ -303,7 +327,7 @@ function yearHtml() {
 
   const months = byMonth.map((m, k) => !m.length ? '' : `
       <div class="month" id="m${k}"><h2>${MONTHS[k]}</h2><span>${m.length}</span></div>
-      ${m.map(b => bookRow(b, `${b.rating ? stars(b.rating) : ''}<span>${esc(range(b))}</span>`)).join('')}`).join('');
+      ${m.map(b => bookRow(b, `${b.rating ? stars(b.rating) : ''}<span>${esc(range(b, S.year))}</span>`)).join('')}`).join('');
 
   return `
     <div class="yearnav">
@@ -320,6 +344,7 @@ function yearHtml() {
 
 function addHtml() {
   return `<div class="search"><input id="q" type="search" inputmode="search" enterkeyhint="search" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" placeholder="Title or author" value="${esc(S.q)}"></div>
+    <div id="own"></div>
     <div id="wait" class="wait" role="img" aria-label="Searching" hidden><i></i><i></i><i></i></div>
     <div id="results"></div>`;
 }
@@ -329,18 +354,23 @@ function renderResults() {
   const q = S.q.trim();
   // The dots live outside the results, so redrawing on each keystroke does not restart them.
   $('#wait').hidden = q.length < 2 || !S.searching || S.results.length > 0;
+  const own = q.length < 2 ? [] : ownMatches(q);
+  $('#own').innerHTML = own.map(b => bookRow(b, undefined, true)).join('');
+  showCovers($('#own'));
   if (q.length < 2) { el.innerHTML = ''; return; }
-  const have = new Map(live().map(b => [norm(b.title) + '|' + lastName(b.author), b]));
+  const keyOf = b => norm(b.title) + '|' + lastName(b.author);
+  const have = new Map(live().map(b => [keyOf(b), b])), listed = new Set(own.map(keyOf));
   const rows = S.results.map((r, i) => {
-    const mine = have.get(norm(r.title) + '|' + lastName(r.author));
+    if (listed.has(keyOf(r))) return '';
+    const mine = have.get(keyOf(r));
     return `<button class="row" data-act="${mine ? 'open' : 'pick'}" data-id="${mine ? mine.id : ''}" data-i="${i}">
         ${cover(r)}
         <div class="meta"><div class="t">${esc(r.title)}</div><div class="a">${esc([r.author, r.year].filter(Boolean).join(' · '))}</div></div>
         ${mine ? '<span class="have">In library</span>' : ''}
       </button>`;
   }).join('');
-  const state = !S.searching && !S.results.length ? `<p class="hint">${S.searchFailed ? 'Search is unavailable' : 'No matches'}</p>` : '';
-  const none = !S.searching && !S.results.length;
+  const state = !S.searching && !S.results.length && (S.searchFailed || !own.length) ? `<p class="hint">${S.searchFailed ? 'Search is unavailable' : 'No matches'}</p>` : '';
+  const none = !S.searching && !S.results.length && !own.length;
   el.innerHTML = rows + state + `<button class="${none ? 'btn gold by-hand' : 'manual'}" data-act="manual">Add “${esc(q)}” by hand</button>`;
   showCovers(el);
 }
@@ -515,6 +545,19 @@ function rate(r, words, now) {
   return { found, rank: strength * 10 + covered * 6 + exact + asTyped + inOrder + recent + Math.log10(1 + r.weight) * 5 + (r.cover_url ? 1 : 0) };
 }
 
+function typedWords(q) {
+  const all = parseQuery(q).words.map(w => norm(w)).filter(Boolean);
+  return all.length > 1 ? all.filter(w => w !== 'by') : all;
+}
+
+// Books already in the library that contain every typed word, best match first.
+function ownMatches(q) {
+  const words = typedWords(q);
+  if (!words.length) return [];
+  return live().map(b => ({ b, ...rate({ title: b.title, author: b.author, weight: 0 }, words) }))
+    .filter(x => x.found === 1).sort((a, b) => b.rank - a.rank).slice(0, 10).map(x => x.b);
+}
+
 // One entry per title and author, best match first. Books fetched for earlier searches count when they contain every
 // typed word. Partial matches come only from this search, and only when nothing contains every typed word.
 function merge(slots, q) {
@@ -534,8 +577,7 @@ function merge(slots, q) {
   };
   fresh.forEach(r => add(r, true));
   pool.forEach(r => add(r, false));
-  const all = parseQuery(q).words.map(w => norm(w)).filter(Boolean);
-  const words = all.length > 1 ? all.filter(w => w !== 'by') : all;
+  const words = typedWords(q);
   if (!words.length) return fresh.slice(0, 20);
   const rated = [...seen.values()].map(r => ({ r, ...rate(r, words, current.has(r.key)) }));
   const full = rated.filter(x => x.found === 1);
@@ -550,34 +592,59 @@ function draft(from) {
     rating: null, created_at: new Date().toISOString(), deleted: false };
 }
 
+// Dates filled in by a shelf button are noted on the sheet, so a mistaken tap can be undone by tapping another shelf.
 function setShelf(b, shelf) {
+  const auto = S.sheet.auto || {};
+  for (const f of ['started', 'finished']) if (auto[f] && auto[f] === b[f]) b[f] = null;
+  if ((shelf === 'tbr' || shelf === 'reading') && b.finished === today()) b.finished = null;
+  if (shelf === 'tbr' && b.started === today()) b.started = null;
+  S.sheet.auto = {};
+  S.sheet.moved = null;
   b.shelf = shelf;
-  if (shelf === 'reading' && !b.started) b.started = today();
-  if (shelf === 'read' && !b.finished) b.finished = today();
+  if (shelf === 'reading' && !b.started) S.sheet.auto.started = b.started = today();
+  if (shelf === 'read' && (!b.finished || b.finished > today())) S.sheet.auto.finished = b.finished = today();
 }
 
-// A finish date up to today means the book was read, and a start date up to today means reading has begun.
-// DNF is left alone, and so is a shelf picked by hand after the date was set.
-function shelfFromDates() {
-  const sheet = S.sheet, f = sheet?.dated;
-  if (!f) return;
-  sheet.dated = null;
-  const b = sheet.book, from = b.shelf;
-  const past = b[f] && b[f] >= '1900' && b[f] <= today();
-  if (!past || from === 'dnf' || from === 'read') return;
-  if (f === 'finished') b.shelf = 'read';
-  else if (from === 'tbr') b.shelf = 'reading';
-  if (b.shelf === from) return;
-  (sheet.moved ||= {})[f] = { from, to: b.shelf };
-  commit();
+// Takes the date waiting in S.sheet.pending. While a date is still being typed or scrolled (final is false), one that
+// makes no sense yet is left waiting. At the end such a date is turned down and the earlier one comes back.
+// A finish date means the book was read, and a start date means reading has begun. DNF is left alone.
+function settleDate(final) {
+  const sheet = S.sheet, p = sheet?.pending;
+  if (!p) return;
+  const b = sheet.book, auto = sheet.auto ||= {};
+  let { started, finished } = { ...b, [p.f]: p.v };
+  if (p.f === 'finished' && started && finished < started && auto.started === started) started = null;
+  const problem = p.v < '1900' ? 'Not a valid date' : p.v > today() ? 'That date is in the future'
+    : started && finished && finished < started ? 'Finished is before started' : '';
+  if (problem && !final) return;
+  sheet.pending = null;
+  sheet.problem = problem;
+  if (problem) sheet.problemAt = Date.now();
+  if (!problem) {
+    b.started = started;
+    b.finished = finished;
+    delete auto[p.f];
+    const from = b.shelf;
+    if (p.f === 'finished' && (from === 'tbr' || from === 'reading')) b.shelf = 'read';
+    if (p.f === 'started' && from === 'tbr') b.shelf = 'reading';
+    if (b.shelf !== from) (sheet.moved ||= {})[p.f] = { from, to: b.shelf };
+    commit();
+  }
   refreshSheet();
+}
+
+// True when the tap that is being handled has just had a date turned down. The sheet then stays open to show why.
+function justTurnedDown() {
+  settleDate(true);
+  return !!S.sheet?.problem && Date.now() - S.sheet.problemAt < 600;
 }
 
 // Clearing a date undoes the move that the date caused.
 function clearDate(f) {
-  const { book: b, moved } = S.sheet;
+  const sheet = S.sheet, { book: b, moved } = sheet;
   b[f] = null;
-  S.sheet.dated = null;
+  sheet.pending = null;
+  sheet.problem = '';
   if (moved?.[f]?.to === b.shelf) b.shelf = moved[f].from;
   if (moved) delete moved[f];
   commit();
@@ -614,7 +681,7 @@ function renderSheet() {
   const { book: b, isNew } = S.sheet;
   const manual = isNew && b.source === 'manual';
   const dateField = (name, label) => `<div class="field"><label for="f-${name}">${label}</label><div class="v">
-      <input id="f-${name}" type="date" data-f="${name}" value="${b[name] || ''}" class="${b[name] ? '' : 'unset'}" max="2100-12-31">
+      <input id="f-${name}" type="date" data-f="${name}" value="${b[name] || ''}" class="${b[name] ? '' : 'unset'}" max="${today()}">
       <button class="x" data-act="cleardate" data-f="${name}" aria-label="Clear ${label.toLowerCase()} date" ${b[name] ? '' : 'hidden'}>×</button>
     </div></div>`;
   el.innerHTML = `<div class="scrim" data-act="close"><div class="panel">
@@ -627,6 +694,7 @@ function renderSheet() {
       <div class="seg">${SHELVES.map(([k, label]) => `<button class="${b.shelf === k ? 'on' : ''}" data-act="setshelf" data-s="${k}">${label}</button>`).join('')}</div>
       ${dateField('started', 'Started')}
       ${dateField('finished', 'Finished')}
+      <p class="date-err" role="status"></p>
       <div class="rate">${stars(b.rating, 'input')}<div class="val">${b.rating ? b.rating.toFixed(1) : ''}</div></div>
       <div class="actions">${isNew
         ? '<button class="link" data-act="close-btn">Cancel</button><button class="btn gold" data-act="add">Add</button>'
@@ -645,9 +713,29 @@ function refreshSheet() {
     el.classList.toggle('unset', !v);
     el.nextElementSibling.hidden = !v;
   });
+  $('#sheet .date-err').textContent = S.sheet.problem || '';
 }
 
-function closeSheet() { shelfFromDates(); S.sheet = null; renderSheet(); renderMain(); }
+// An open sheet has its own history entry, so Back closes the sheet instead of leaving the app.
+let stepping = false;
+function openSheet(sheet) {
+  S.sheet = sheet;
+  renderSheet();
+  if (!stepping && !history.state?.sheet) history.pushState({ sheet: true }, '');
+}
+function dropSheet() {
+  settleDate(true);
+  S.sheet = null;
+  renderSheet();
+  if (!stepping && history.state?.sheet) { stepping = true; history.back(); }
+}
+function closeSheet() { dropSheet(); renderMain(); }
+addEventListener('popstate', () => {
+  if (stepping) {
+    stepping = false;
+    if (S.sheet) history.pushState({ sheet: true }, '');
+  } else if (S.sheet && !history.state?.sheet) closeSheet();
+});
 
 /* ---------- Feedback ---------- */
 
@@ -716,16 +804,23 @@ function paintRating(el, v) {
 }
 document.addEventListener('pointerdown', e => {
   const el = e.target.closest('.stars.input'); if (!el || !S.sheet?.book) return;
-  rating = { el, start: S.sheet.book.rating, x: e.clientX, moved: false, v: ratingAt(el, e.clientX) };
+  rating = { el, start: S.sheet.book.rating, x: e.clientX, y: e.clientY, moved: false, v: ratingAt(el, e.clientX) };
   el.setPointerCapture?.(e.pointerId);
   paintRating(el, rating.v);
 });
 document.addEventListener('pointermove', e => {
   if (!rating) return;
-  if (Math.abs(e.clientX - rating.x) > 6) rating.moved = true;
+  const dx = Math.abs(e.clientX - rating.x), dy = Math.abs(e.clientY - rating.y);
+  if (!rating.moved && dy > 8 && dy > dx) { cancelRating(); return; }
+  if (dx > 6) rating.moved = true;
   rating.v = ratingAt(rating.el, e.clientX);
   paintRating(rating.el, rating.v);
 });
+// A swipe up or down is scrolling, not rating.
+const cancelRating = () => {
+  if (rating) paintRating(rating.el, rating.start);
+  rating = null;
+};
 const endRating = () => {
   if (!rating || !S.sheet?.book) { rating = null; return; }
   // A tap on the current rating clears it.
@@ -735,7 +830,7 @@ const endRating = () => {
   commit();
 };
 document.addEventListener('pointerup', endRating);
-document.addEventListener('pointercancel', endRating);
+document.addEventListener('pointercancel', cancelRating);
 
 /* ---------- Export ---------- */
 
@@ -768,36 +863,36 @@ document.addEventListener('click', async e => {
       S.authError = '';
       signIn().catch(err => { S.authError = err.message; renderGate(); });
       break;
-    case 'signout': S.sheet = null; renderSheet(); await sb.auth.signOut(); break;
-    case 'menu': S.sheet = { menu: true }; renderSheet(); break;
+    case 'signout': await signOut(); break;
+    case 'menu': openSheet({ menu: true }); break;
     case 'theme': toggleTheme(); break;
-    case 'feedback': S.sheet = { feedback: true }; renderSheet(); break;
+    case 'feedback': openSheet({ feedback: true }); break;
     case 'sendfeedback': sendFeedback(t); break;
     case 'export': exportCsv(); break;
     case 'view': S.view = t.dataset.v; saveUi(); if (S.view !== 'add') $('#main').innerHTML = ''; renderMain(); window.scrollTo(0, 0); break;
     case 'shelf': S.shelf = t.dataset.s; saveUi(); renderMain(); break;
-    case 'sort': S.sort = t.dataset.s; saveUi(); renderMain(); break;
+    case 'sort': S[sortKey()] = t.dataset.s; saveUi(); renderMain(); break;
     case 'year': S.year = Number(t.dataset.y); renderMain(); break;
     case 'month': $('#m' + t.dataset.m)?.scrollIntoView({ behavior: 'smooth', block: 'start' }); break;
-    case 'open': { const b = byId(t.dataset.id); if (b) { S.sheet = { book: { ...b }, isNew: false }; renderSheet(); } break; }
-    case 'pick': S.sheet = { book: draft(S.results[Number(t.dataset.i)]), isNew: true }; renderSheet(); break;
-    case 'manual': S.sheet = { book: draft(manualFields(S.q.trim())), isNew: true }; renderSheet(); break;
-    case 'setshelf': S.sheet.dated = null; S.sheet.moved = null; setShelf(S.sheet.book, t.dataset.s); commit(); refreshSheet(); break;
+    case 'open': { const b = byId(t.dataset.id); if (b) { openSheet({ book: { ...b }, isNew: false }); } break; }
+    case 'pick': openSheet({ book: draft(S.results[Number(t.dataset.i)]), isNew: true }); break;
+    case 'manual': openSheet({ book: draft(manualFields(S.q.trim())), isNew: true }); break;
+    case 'setshelf': settleDate(true); S.sheet.problem = ''; setShelf(S.sheet.book, t.dataset.s); commit(); refreshSheet(); break;
     case 'cleardate': clearDate(t.dataset.f); break;
     case 'add': {
-      shelfFromDates();
+      if (justTurnedDown()) break;
       const b = S.sheet.book;
       b.title = b.title.trim(); b.author = b.author.trim();
       if (!b.title) { $('#sheet [data-f="title"]')?.focus(); break; }
       put(b);
       S.shelf = b.shelf; S.view = 'library'; S.q = ''; S.results = []; saveUi();
-      S.sheet = null; renderSheet(); $('#main').innerHTML = ''; renderMain(); window.scrollTo(0, 0);
+      dropSheet(); $('#main').innerHTML = ''; renderMain(); window.scrollTo(0, 0);
       break;
     }
     case 'remove':
-      if (confirm('Remove this book?')) { S.sheet.book.deleted = true; commit(); closeSheet(); }
+      if (confirm('Remove this book?')) { S.sheet.pending = null; S.sheet.book.deleted = true; commit(); closeSheet(); }
       break;
-    case 'close-btn': closeSheet(); break;
+    case 'close-btn': if (S.sheet?.isNew || !justTurnedDown()) closeSheet(); break;
   }
 });
 
@@ -811,20 +906,17 @@ document.addEventListener('change', e => {
   const f = e.target.dataset?.f;
   if (!f || e.target.type !== 'date' || !S.sheet?.book) return;
   if (!e.target.value) { clearDate(f); return; }
-  S.sheet.book[f] = e.target.value;
-  S.sheet.dated = f;
-  commit();
-  refreshSheet();
-  // A phone picker reports a date as soon as it opens and at each turn of the wheel, so the shelf waits until it closes.
-  if (matchMedia('(pointer: fine)').matches) shelfFromDates();
+  S.sheet.pending = { f, v: e.target.value };
+  // A phone picker reports a date as soon as it opens and at each turn of the wheel, so there the date waits until it closes.
+  if (matchMedia('(pointer: fine)').matches) settleDate(false);
 });
-document.addEventListener('focusout', e => { if (e.target.type === 'date') shelfFromDates(); });
+document.addEventListener('focusout', e => { if (e.target.type === 'date') settleDate(true); });
 document.addEventListener('keydown', e => {
   if (e.key === 'Escape' && S.sheet) closeSheet();
   if (e.key === 'Enter' && e.target.id === 'q') e.target.blur();
 });
 addEventListener('online', sync);
-document.addEventListener('visibilitychange', () => { if (!document.hidden && S.user && !S.demo) sync(); });
+document.addEventListener('visibilitychange', () => { if (document.hidden) settleDate(true); if (!document.hidden && S.user && !S.demo) sync(); });
 
 /* ---------- Sign-in ---------- */
 
@@ -868,16 +960,56 @@ function googleReply() {
 
 /* ---------- Start ---------- */
 
-async function onSession(session) {
-  const u = session?.user || null;
-  if (u && S.user && u.id === S.user.id) return;
-  if (!u) { S.user = null; S.books = []; S.outbox = {}; S.note = ''; renderGate(); return; }
+// The session that supabase-js keeps on this device. It names the owner of the library even after the sign-in has
+// expired, and it is gone after signing out or when the server has ended the sign-in.
+const sessionKey = () => `sb-${new URL(CFG.supabaseUrl).hostname.split('.')[0]}-auth-token`;
+const storedUser = () => store.get(sessionKey(), null)?.user || null;
+
+async function showLibrary(u) {
   S.user = { id: u.id, email: u.email };
   loadLocal();
   await firstCovers();
-  if (S.user?.id !== u.id) return;
-  renderApp();
-  sync();
+  if (S.user?.id === u.id) renderApp();
+}
+
+function showGate() {
+  if (S.sheet) dropSheet();
+  clearTimeout(coverTimer);
+  S.user = null; S.books = []; S.outbox = {}; S.note = ''; S.q = ''; S.results = [];
+  images.clear();
+  renderGate();
+}
+
+async function onSession(session) {
+  const u = session?.user;
+  if (!u) {
+    // No answer from the server is not a sign-out. The library stays open while the stored session is there.
+    if (!S.user || !storedUser()) showGate();
+    return;
+  }
+  if (S.user?.id !== u.id) {
+    if (S.sheet) dropSheet();
+    await showLibrary(u);
+  }
+  if (S.synced !== u.id) { S.synced = u.id; sync(); } else flush();
+}
+
+// Signing out removes the library from this device, after sending what is still waiting.
+async function signOut() {
+  const id = S.user.id;
+  for (let i = 0; flushing && i < 30; i++) await new Promise(ok => setTimeout(ok, 100));
+  await Promise.race([flush(), new Promise(ok => setTimeout(ok, 5000))]);
+  if (S.user?.id !== id) return;
+  if (Object.keys(S.outbox).length && !confirm('Some changes are not saved online yet. Sign out and lose them?')) return;
+  await Promise.race([sb.auth.signOut().catch(() => {}), new Promise(ok => setTimeout(ok, 4000))]);
+  [sessionKey(), `books.data.${id}`, `books.outbox.${id}`].forEach(k => localStorage.removeItem(k));
+  // Copies left by accounts used here earlier go too, unless they hold unsent changes.
+  Object.keys(localStorage).filter(k => k.startsWith('books.data.')).forEach(k => {
+    if (!Object.keys(store.get(k.replace('.data.', '.outbox.'), {})).length) localStorage.removeItem(k);
+  });
+  S.synced = null;
+  showGate();
+  window.caches?.delete(COVER_CACHE).catch(() => {});
 }
 
 function seedDemo() {
@@ -901,9 +1033,12 @@ function seedDemo() {
 }
 
 async function start() {
+  history.scrollRestoration = 'manual';
+  if (history.state?.sheet) history.replaceState(null, '');
   const ui = store.get('books.ui', {});
   if (ui.shelf) S.shelf = ui.shelf;
   if (ui.sort) S.sort = ui.sort;
+  if (ui.readSort) S.readSort = ui.readSort;
   if (ui.view) S.view = ui.view;
 
   if (S.demo) {
@@ -922,6 +1057,10 @@ async function start() {
   const reply = googleReply();
   if (reply?.error) S.authError = reply.error;
 
+  // Shown before the sign-in is checked, so a slow or missing connection does not hold up the library.
+  const saved = !reply?.token && !params.has('code') && storedUser();
+  if (saved) showLibrary(saved);
+
   sb = window.supabase.createClient(CFG.supabaseUrl, CFG.supabaseKey, { auth: { flowType: 'pkce' } });
   sb.auth.onAuthStateChange((_event, session) => setTimeout(() => onSession(session), 0));
   if (reply?.token) {
@@ -930,6 +1069,7 @@ async function start() {
   }
   const { data } = await sb.auth.getSession();
   if (!data.session && !S.user) renderGate();
+  else if (!data.session) onSession(null);
   if (location.search && (params.has('code') || params.has('error'))) history.replaceState(null, '', location.pathname);
 }
 

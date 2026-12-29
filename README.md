@@ -9,8 +9,8 @@ Demo with sample books and no account: https://www.caseyjwichman.com/books/?demo
 
 - Search by title, author, or both (Open Library). Joined and split words match, so "understory" finds "Under Story". The last word can be unfinished. Misspelled words do not match. Add by hand when a search misses.
 - Four shelves: Reading, To read, Read, DNF.
-- Start date, finish date, rating in half stars. A finish date up to today moves a book to Read, and a start date moves it from To read to Reading.
-- Library sorted by author or title.
+- Start date, finish date, rating in half stars. A finish date up to today moves a book to Read, and a start date moves it from To read to Reading. Dates in the future, or a finish before the start, are turned down.
+- Library sorted by author or title. Read is sorted by finish date, newest first, unless changed.
 - Year view: books finished per month, then the list by month. DNF books are not counted.
 - Export to CSV from the menu.
 - Light and dark, following the system unless changed with the button at the top.
@@ -22,6 +22,7 @@ Demo with sample books and no account: https://www.caseyjwichman.com/books/?demo
 - Row-level security restricts every query to the signed-in user's rows. The project owner can still read all rows in the dashboard.
 - Each phone keeps a full copy in local storage. Changes made offline are queued and sent on reconnect. A gold dot in the header marks unsent changes.
 - Covers of library books are saved on each device, so they show at once and offline.
+- The library opens from the copy on the device, also without a connection or after the sign-in has expired. Signing out removes the copy.
 - Removing a book sets `deleted = true` so the removal reaches other devices.
 
 ## Setup, once

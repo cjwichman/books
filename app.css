@@ -85,6 +85,11 @@ main { flex: 1; padding: 0 20px calc(var(--safe-b) + 96px); }
 .chip { flex: none; height: 34px; padding: 0 14px; border-radius: 17px; border: 1px solid var(--line); color: var(--muted); font-size: 14px; font-weight: 500; white-space: nowrap; }
 .chip b { font-weight: 500; opacity: .6; margin-left: 6px; font-variant-numeric: tabular-nums; }
 .chip.on { background: var(--gold); border-color: var(--gold); color: #17130a; }
+@media (max-width: 520px) {
+  .bar { display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px; margin: 4px 0 6px; padding: 0; }
+  .chip { height: 46px; padding: 0; border-radius: 13px; font-size: 13px; line-height: 1.2; }
+  .chip b { display: block; margin: 0; font-size: 12px; }
+}
 .sortrow { display: flex; justify-content: flex-end; gap: 16px; padding: 8px 0 2px; font-size: 13px; color: var(--muted); }
 .sortrow button { padding: 4px 0; }
 .sortrow button.on { color: var(--gold-soft); }
@@ -92,6 +97,7 @@ main { flex: 1; padding: 0 20px calc(var(--safe-b) + 96px); }
 /* Book rows */
 .row { display: flex; gap: 14px; align-items: center; width: 100%; text-align: left; padding: 11px 0; border-bottom: 1px solid var(--line); }
 .row:last-child { border-bottom: 0; }
+#own .row:last-child { border-bottom: 1px solid var(--line); }
 .row .meta { min-width: 0; flex: 1; }
 .row .t { font-weight: 600; font-size: 16px; letter-spacing: -0.01em; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .row .a { color: var(--muted); font-size: 14px; margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -109,7 +115,7 @@ main { flex: 1; padding: 0 20px calc(var(--safe-b) + 96px); }
 .stars { position: relative; display: inline-block; line-height: 0; color: var(--line); }
 .stars svg { width: var(--sz, 14px); height: var(--sz, 14px); }
 .stars .fill { position: absolute; left: 0; top: 0; overflow: hidden; white-space: nowrap; color: var(--gold); }
-.stars.input { --sz: 40px; touch-action: none; cursor: pointer; color: var(--star-off); }
+.stars.input { --sz: 40px; touch-action: pan-y; cursor: pointer; color: var(--star-off); }
 
 .empty { color: var(--muted); text-align: center; padding: 72px 0; font-size: 15px; }
 
@@ -176,6 +182,8 @@ main { flex: 1; padding: 0 20px calc(var(--safe-b) + 96px); }
 .field input[type=date] { background: transparent; border: 0; outline: none; font-size: 16px; text-align: right; min-width: 130px; height: 40px; color: var(--text); font-variant-numeric: tabular-nums; }
 .field input[type=date].unset { color: var(--muted); }
 .field .x { width: 30px; height: 30px; color: var(--muted); font-size: 18px; }
+.date-err { color: var(--danger); font-size: 14px; padding-top: 10px; text-align: right; }
+.date-err:empty { display: none; }
 .rate { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 22px 0 6px; }
 .rate .val { color: var(--muted); font-size: 13px; height: 16px; font-variant-numeric: tabular-nums; }
 .actions { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 18px; }
