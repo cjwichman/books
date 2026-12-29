@@ -245,12 +245,15 @@ function yearHtml() {
 
 function addHtml() {
   return `<div class="search"><input id="q" type="search" inputmode="search" enterkeyhint="search" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" placeholder="Title or author" value="${esc(S.q)}"></div>
+    <div id="wait" class="wait" role="img" aria-label="Searching" hidden><i></i><i></i><i></i></div>
     <div id="results"></div>`;
 }
 
 function renderResults() {
   const el = $('#results'); if (!el) return;
   const q = S.q.trim();
+  // The dots live outside the results, so redrawing on each keystroke does not restart them.
+  $('#wait').hidden = q.length < 2 || !S.searching || S.results.length > 0;
   if (q.length < 2) { el.innerHTML = ''; return; }
   const have = new Map(live().map(b => [norm(b.title) + '|' + lastName(b.author), b]));
   const rows = S.results.map((r, i) => {
@@ -261,8 +264,7 @@ function renderResults() {
         ${mine ? '<span class="have">In library</span>' : ''}
       </button>`;
   }).join('');
-  const state = S.searching && !S.results.length ? '<p class="hint">Searching</p>'
-    : !S.results.length ? `<p class="hint">${S.searchFailed ? 'Search is unavailable' : 'No matches'}</p>` : '';
+  const state = !S.searching && !S.results.length ? `<p class="hint">${S.searchFailed ? 'Search is unavailable' : 'No matches'}</p>` : '';
   const none = !S.searching && !S.results.length;
   el.innerHTML = rows + state + `<button class="${none ? 'btn gold by-hand' : 'manual'}" data-act="manual">Add “${esc(q)}” by hand</button>`;
 }

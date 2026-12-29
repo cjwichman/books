@@ -127,6 +127,12 @@ main { flex: 1; padding: 0 20px calc(var(--safe-b) + 96px); }
 .search input:focus { border-color: var(--gold); }
 .search input::placeholder { color: var(--muted); }
 .hint { color: var(--muted); font-size: 14px; padding: 18px 0; text-align: center; }
+.wait { position: relative; width: 40px; height: 40px; margin: 22px auto 6px; animation: appear .25s .45s both, swivel 1.5s cubic-bezier(.6, 0, .35, 1) infinite; }
+.wait[hidden] { display: none; }
+.wait i { position: absolute; left: 50%; top: 50%; width: 9px; height: 9px; margin: -4.5px; border-radius: 50%; background: var(--gold); transform: rotate(calc(var(--n) * 120deg)) translateY(-12px); animation: gather 1.5s ease-in-out infinite; }
+.wait i:nth-child(1) { --n: 0; }
+.wait i:nth-child(2) { --n: 1; opacity: .75; }
+.wait i:nth-child(3) { --n: 2; opacity: .5; }
 .manual { display: block; width: 100%; text-align: center; color: var(--gold-soft); font-size: 14px; padding: 18px 0 8px; }
 .by-hand { display: block; max-width: 100%; margin: 4px auto 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
@@ -183,4 +189,7 @@ main { flex: 1; padding: 0 20px calc(var(--safe-b) + 96px); }
 
 @keyframes fade { from { opacity: 0; } }
 @keyframes rise { from { transform: translateY(24px); opacity: 0; } }
-@media (prefers-reduced-motion: reduce) { .scrim, .panel { animation: none; } }
+@keyframes appear { from { opacity: 0; } }
+@keyframes swivel { to { rotate: 360deg; } }
+@keyframes gather { 50% { transform: rotate(calc(var(--n) * 120deg)) translateY(-7px); } }
+@media (prefers-reduced-motion: reduce) { .scrim, .panel, .wait i { animation: none; } .wait { animation: appear .25s .45s both; } }
