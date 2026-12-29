@@ -21,10 +21,27 @@
   --gold: #c8a04a;
   --gold-soft: #e3c57a;
   --danger: #c9735f;
+  --gold-text: #c8a04a;
+  --star-off: #2f4d3a;
   --safe-t: env(safe-area-inset-top, 0px);
   --safe-b: env(safe-area-inset-bottom, 0px);
   color-scheme: dark;
 }
+:root[data-theme=light] {
+  --bg: #f4f1e6;
+  --surface: #fcfaf3;
+  --raised: #ebe7d8;
+  --line: #d6d2c0;
+  --text: #16261d;
+  --muted: #5a6b5f;
+  --gold-soft: #7a5a12;
+  --danger: #a5432e;
+  --gold-text: #7a5a12;
+  --star-off: #d6d2c0;
+  color-scheme: light;
+}
+/* An installed iPhone app always draws the status bar in white, so the strip behind it stays dark. */
+:root[data-theme=light] body::before { content: ''; position: fixed; top: 0; left: 0; right: 0; height: var(--safe-t); background: #0d1a14; z-index: 30; }
 
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
 html, body { height: 100%; }
@@ -33,7 +50,7 @@ body {
   font: 400 16px/1.35 'Instrument Sans', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
   -webkit-font-smoothing: antialiased; overscroll-behavior-y: none;
 }
-button, input { font: inherit; color: inherit; }
+button, input, textarea { font: inherit; color: inherit; }
 button { background: none; border: 0; padding: 0; cursor: pointer; }
 h1, h2, p { margin: 0; }
 
@@ -77,7 +94,7 @@ main { flex: 1; padding: 0 20px calc(var(--safe-b) + 96px); }
 .row .t { font-weight: 600; font-size: 16px; letter-spacing: -0.01em; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .row .a { color: var(--muted); font-size: 14px; margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .row .d { color: var(--muted); font-size: 13px; margin-top: 5px; display: flex; align-items: center; gap: 10px; font-variant-numeric: tabular-nums; }
-.row .have { color: var(--gold); font-size: 13px; flex: none; }
+.row .have { color: var(--gold-text); font-size: 13px; flex: none; }
 
 .cover { position: relative; flex: none; width: 46px; aspect-ratio: 2 / 3; border-radius: 4px; overflow: hidden; background: hsl(var(--h, 150) 22% 22%); box-shadow: 0 2px 8px rgba(0, 0, 0, .35); }
 .cover span { position: absolute; inset: 0; padding: 12% 10%; font-size: 7px; line-height: 1.2; font-weight: 600; color: hsl(var(--h, 150) 30% 78%); overflow: hidden; }
@@ -89,7 +106,7 @@ main { flex: 1; padding: 0 20px calc(var(--safe-b) + 96px); }
 .stars { position: relative; display: inline-block; line-height: 0; color: var(--line); }
 .stars svg { width: var(--sz, 14px); height: var(--sz, 14px); }
 .stars .fill { position: absolute; left: 0; top: 0; overflow: hidden; white-space: nowrap; color: var(--gold); }
-.stars.input { --sz: 40px; touch-action: none; cursor: pointer; color: #2f4d3a; }
+.stars.input { --sz: 40px; touch-action: none; cursor: pointer; color: var(--star-off); }
 
 .empty { color: var(--muted); text-align: center; padding: 72px 0; font-size: 15px; }
 
@@ -100,6 +117,9 @@ main { flex: 1; padding: 0 20px calc(var(--safe-b) + 96px); }
 .tab.on { color: var(--text); background: var(--raised); }
 .tab.add { width: 44px; padding: 0; background: var(--gold); color: #17130a; display: grid; place-items: center; }
 .tab.add svg { width: 20px; height: 20px; }
+
+/* The bar would ride up with the on-screen keyboard, so it is hidden while the keyboard is open. */
+.keyboard .tabs { visibility: hidden; opacity: 0; }
 
 /* Search */
 .search { position: sticky; top: calc(var(--safe-t) + 60px); z-index: 4; background: var(--bg); padding: 4px 0 10px; }
@@ -155,6 +175,11 @@ main { flex: 1; padding: 0 20px calc(var(--safe-b) + 96px); }
 .menu .who { color: var(--muted); font-size: 14px; margin-bottom: 14px; overflow: hidden; text-overflow: ellipsis; }
 .menu button.item { display: block; width: 100%; text-align: left; height: 54px; border-bottom: 1px solid var(--line); font-size: 16px; }
 .menu button.item:last-child { border-bottom: 0; }
+.panel textarea { display: block; width: 100%; height: 150px; resize: none; background: var(--raised); border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; outline: none; }
+.panel textarea:focus { border-color: var(--gold); }
+.panel textarea::placeholder { color: var(--muted); }
+.panel .from, .panel .status { color: var(--muted); font-size: 14px; margin-top: 10px; }
+.panel .status:empty { display: none; }
 
 @keyframes fade { from { opacity: 0; } }
 @keyframes rise { from { transform: translateY(24px); opacity: 0; } }

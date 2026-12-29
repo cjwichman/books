@@ -34,7 +34,8 @@ const S = {
   results: [],
   searching: false,
   searchFailed: false,
-  authError: ''
+  authError: '',
+  note: ''
 };
 let sb = null;
 
@@ -145,6 +146,7 @@ function renderApp() {
     <header class="top">
       <h1 id="title"></h1>
       <div class="right"><span id="dot"></span>
+        <button class="icon-btn" data-act="theme" aria-label="Switch between light and dark"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="8.2"/><path d="M12 3.8a8.2 8.2 0 0 1 0 16.4z" fill="currentColor"/></svg></button>
         <button class="icon-btn" data-act="menu" aria-label="Menu"><svg viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="19" cy="12" r="1.8"/></svg></button>
       </div>
     </header>
@@ -487,8 +489,20 @@ function renderSheet() {
         <div class="grab"></div>
         <p class="who">${esc(S.demo ? 'Demo. Nothing here is saved to an account.' : S.user.email || '')}</p>
         <button class="item" data-act="export">Export CSV</button>
+        ${CFG.feedbackUrl ? '<button class="item" data-act="feedback">Send feedback</button>' : ''}
         ${S.demo ? '' : '<button class="item" data-act="signout">Sign out</button>'}
       </div></div>`;
+    return;
+  }
+  if (S.sheet.feedback) {
+    el.innerHTML = `<div class="scrim" data-act="close"><div class="panel">
+        <div class="grab"></div>
+        <textarea id="note" aria-label="Feedback" placeholder="Feedback" maxlength="5000">${esc(S.note)}</textarea>
+        ${S.user.email ? `<p class="from">From ${esc(S.user.email)}</p>` : ''}
+        <p class="status" role="status"></p>
+        <div class="actions"><button class="link" data-act="close-btn">Cancel</button><button class="btn gold" data-act="sendfeedback">Send</button></div>
+      </div></div>`;
+    $('#note').focus();
     return;
   }
   const { book: b, isNew } = S.sheet;
@@ -527,6 +541,60 @@ function refreshSheet() {
 }
 
 function closeSheet() { S.sheet = null; renderSheet(); renderMain(); }
+
+/* ---------- Feedback ---------- */
+
+async function sendFeedback(button) {
+  const message = S.note.trim(), sheet = S.sheet;
+  if (!message) { $('#note').focus(); return; }
+  const say = text => { if (S.sheet === sheet) $('#sheet .status').textContent = text; };
+  button.disabled = true;
+  say('Sending');
+  try {
+    const res = await fetch(CFG.feedbackUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify({ ...(S.user.email && { email: S.user.email }), message, _subject: 'Books feedback' })
+    });
+    if (!res.ok) throw new Error(res.status);
+    if (S.note.trim() === message) S.note = '';
+    say('Sent');
+    setTimeout(() => { if (S.sheet === sheet) closeSheet(); }, 900);
+  } catch {
+    say('Not sent. Try again.');
+    button.disabled = false;
+  }
+}
+
+/* ---------- Light and dark ---------- */
+
+// Choosing the system's own setting clears the stored choice, so the app follows the system again.
+function toggleTheme() {
+  const next = document.documentElement.dataset.theme === 'light' ? 'dark' : 'light';
+  const system = matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
+  if (next === system) localStorage.removeItem('books.theme'); else store.set('books.theme', next);
+  window.applyTheme();
+}
+
+/* ---------- On-screen keyboard ---------- */
+
+// The visible area shrinks when the keyboard opens. Showing the bar again waits for the keyboard to finish closing.
+let keyboardTimer = 0;
+const fullHeight = {};
+function checkKeyboard() {
+  const vv = window.visualViewport; if (!vv) return;
+  const width = Math.round(vv.width * vv.scale), height = vv.height * vv.scale;
+  fullHeight[width] = Math.max(fullHeight[width] || 0, height, innerHeight);
+  const typing = document.activeElement?.matches('input:not([type=date]), textarea');
+  const open = typing && fullHeight[width] - height > 150;
+  clearTimeout(keyboardTimer);
+  if (open) document.body.classList.add('keyboard');
+  else keyboardTimer = setTimeout(() => document.body.classList.remove('keyboard'), 250);
+}
+window.visualViewport?.addEventListener('resize', checkKeyboard);
+document.addEventListener('focusin', checkKeyboard);
+document.addEventListener('focusout', () => setTimeout(checkKeyboard, 0));
+checkKeyboard();
 
 /* ---------- Rating input ---------- */
 
@@ -595,6 +663,9 @@ document.addEventListener('click', async e => {
       break;
     case 'signout': S.sheet = null; renderSheet(); await sb.auth.signOut(); break;
     case 'menu': S.sheet = { menu: true }; renderSheet(); break;
+    case 'theme': toggleTheme(); break;
+    case 'feedback': S.sheet = { feedback: true }; renderSheet(); break;
+    case 'sendfeedback': sendFeedback(t); break;
     case 'export': exportCsv(); break;
     case 'view': S.view = t.dataset.v; saveUi(); if (S.view !== 'add') $('#main').innerHTML = ''; renderMain(); window.scrollTo(0, 0); break;
     case 'shelf': S.shelf = t.dataset.s; saveUi(); renderMain(); break;
@@ -624,6 +695,7 @@ document.addEventListener('click', async e => {
 
 document.addEventListener('input', e => {
   if (e.target.id === 'q') { onSearchInput(e.target.value); return; }
+  if (e.target.id === 'note') { S.note = e.target.value; return; }
   const f = e.target.dataset?.f;
   if (f && e.target.type !== 'date' && S.sheet?.book) S.sheet.book[f] = e.target.value;
 });
@@ -686,7 +758,7 @@ function googleReply() {
 function onSession(session) {
   const u = session?.user || null;
   if (u && S.user && u.id === S.user.id) return;
-  if (!u) { S.user = null; S.books = []; S.outbox = {}; renderGate(); return; }
+  if (!u) { S.user = null; S.books = []; S.outbox = {}; S.note = ''; renderGate(); return; }
   S.user = { id: u.id, email: u.email };
   loadLocal();
   renderApp();

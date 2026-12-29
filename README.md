@@ -13,6 +13,8 @@ Demo with sample books and no account: https://www.caseyjwichman.com/books/?demo
 - Library sorted by author or title.
 - Year view: books finished per month, then the list by month. DNF books are not counted.
 - Export to CSV from the menu.
+- Light and dark, following the system unless changed with the button at the top.
+- Feedback form in the menu, emailed through Formspree. Hidden until `feedbackUrl` is set in `config.js`.
 
 ## Where the data lives
 
