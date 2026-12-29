@@ -554,7 +554,7 @@ async function sendFeedback(button) {
     const res = await fetch(CFG.feedbackUrl, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-      body: JSON.stringify({ ...(S.user.email && { email: S.user.email }), message, _subject: 'Books feedback' })
+      body: JSON.stringify({ ...(S.user.email && { email: S.user.email }), message, subject: 'Books feedback' })
     });
     if (!res.ok) throw new Error(res.status);
     if (S.note.trim() === message) S.note = '';
