@@ -24,10 +24,17 @@ Demo with sample books and no account: https://www.caseyjwichman.com/books/?demo
 ## Setup, once
 
 1. Supabase SQL editor: run `schema.sql`.
-2. Google Cloud Console: create an OAuth client, type Web application. Authorized redirect URI: `https://sdbstvttikbudpldlxdx.supabase.co/auth/v1/callback`.
+2. Google Cloud Console: create an OAuth client, type Web application. Authorized redirect URIs: `https://www.caseyjwichman.com/books/` and `https://sdbstvttikbudpldlxdx.supabase.co/auth/v1/callback`. The client ID goes in `config.js`. The secret goes only in Supabase.
 3. Supabase, Authentication, Providers, Google: enable and paste the client ID and secret.
 4. Supabase, Authentication, URL Configuration: site URL `https://www.caseyjwichman.com/books/`. Redirect URLs: the same address, `https://caseyjwichman.com/books/`, and `https://cjwichman.github.io/books/`.
 5. GitHub, Settings, Pages: deploy from branch `main`, folder `/`.
+
+## Moving to another address
+
+1. Google Cloud Console: add the new address as an authorized redirect URI.
+2. `config.js`: set `googleRedirect` to the new address, with the trailing slash.
+3. Supabase, Authentication, URL Configuration: update the site URL and redirect URLs.
+4. Install the app again on each phone. Changes made offline must sync first, because local storage does not move.
 
 ## Install on a phone
 

@@ -566,8 +566,7 @@ document.addEventListener('click', async e => {
   switch (act) {
     case 'signin':
       S.authError = '';
-      sb.auth.signInWithOAuth({ provider: 'google', options: { redirectTo: location.origin + location.pathname } })
-        .then(({ error }) => { if (error) { S.authError = error.message; renderGate(); } });
+      signIn().catch(err => { S.authError = err.message; renderGate(); });
       break;
     case 'signout': S.sheet = null; renderSheet(); await sb.auth.signOut(); break;
     case 'menu': S.sheet = { menu: true }; renderSheet(); break;
@@ -616,6 +615,45 @@ document.addEventListener('keydown', e => {
 });
 addEventListener('online', sync);
 document.addEventListener('visibilitychange', () => { if (!document.hidden && S.user && !S.demo) sync(); });
+
+/* ---------- Sign-in ---------- */
+
+// At the address registered with Google, sign-in goes straight there and back, so Google shows this site's name.
+// Anywhere else it goes through Supabase.
+const here = () => location.origin + location.pathname.replace(/index\.html$/, '');
+const randomHex = () => [...crypto.getRandomValues(new Uint8Array(32))].map(b => b.toString(16).padStart(2, '0')).join('');
+async function sha256(s) {
+  const d = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(s));
+  return [...new Uint8Array(d)].map(b => b.toString(16).padStart(2, '0')).join('');
+}
+
+async function signIn() {
+  if (!CFG.googleClientId || here() !== CFG.googleRedirect) {
+    const { error } = await sb.auth.signInWithOAuth({ provider: 'google', options: { redirectTo: here() } });
+    if (error) throw error;
+    return;
+  }
+  const state = randomHex(), nonce = randomHex();
+  // Google gets only the hash of the nonce. Supabase compares it with the original.
+  localStorage.setItem('books.signin', JSON.stringify({ state, nonce, at: Date.now() }));
+  location.assign('https://accounts.google.com/o/oauth2/v2/auth?' + new URLSearchParams({
+    client_id: CFG.googleClientId, redirect_uri: CFG.googleRedirect, response_type: 'id_token',
+    scope: 'openid email profile', state, nonce: await sha256(nonce)
+  }));
+}
+
+// Reads Google's reply from the address and removes it. Returns null on an ordinary visit.
+function googleReply() {
+  const p = new URLSearchParams(location.hash.slice(1));
+  if (!p.has('state') || !(p.has('id_token') || p.has('error'))) return null;
+  history.replaceState(null, '', location.pathname);
+  const sent = store.get('books.signin', null);
+  localStorage.removeItem('books.signin');
+  if (p.get('error') === 'access_denied') return {};
+  if (p.has('error')) return { error: p.get('error') };
+  if (!sent || sent.state !== p.get('state') || Date.now() - sent.at > 15 * 60000) return { error: 'Sign-in expired. Try again.' };
+  return { token: p.get('id_token'), nonce: sent.nonce };
+}
 
 /* ---------- Start ---------- */
 
@@ -668,8 +706,15 @@ async function start() {
   const params = new URLSearchParams(location.search);
   if (params.get('error_description')) S.authError = params.get('error_description');
 
+  const reply = googleReply();
+  if (reply?.error) S.authError = reply.error;
+
   sb = window.supabase.createClient(CFG.supabaseUrl, CFG.supabaseKey, { auth: { flowType: 'pkce' } });
   sb.auth.onAuthStateChange((_event, session) => setTimeout(() => onSession(session), 0));
+  if (reply?.token) {
+    const { error } = await sb.auth.signInWithIdToken({ provider: 'google', token: reply.token, nonce: reply.nonce });
+    if (error) S.authError = error.message;
+  }
   const { data } = await sb.auth.getSession();
   if (!data.session && !S.user) renderGate();
   if (location.search && (params.has('code') || params.has('error'))) history.replaceState(null, '', location.pathname);
