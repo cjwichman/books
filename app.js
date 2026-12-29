@@ -277,6 +277,9 @@ function onSearchInput(v) {
   clearTimeout(searchTimer);
   if (v.trim().length < 2) { searchSeq++; S.results = []; S.searching = false; renderResults(); return; }
   S.searching = true;
+  // Books already fetched for earlier keystrokes are matched right away.
+  const known = merge([], v);
+  if (known.length) S.results = known;
   renderResults();
   searchTimer = setTimeout(runSearch, 260);
 }
@@ -322,20 +325,26 @@ function phrases(words) {
 }
 
 // Every word, with the last also matched as a prefix because it is usually unfinished while typing.
-// Minor words are left out, and short prefixes are not expanded, since both make Open Library time out.
+// Minor words are left out because they slow Open Library down. Exact words are covered by the phrase query.
 function allWords(words) {
   const major = words.filter(w => !MINOR.has(w));
   const list = major.length ? major : words;
   const last = words[words.length - 1];
-  return '(' + list.map((w, i) => i === list.length - 1 && w === last && w.length > 3 ? `(${w} OR ${w}*)` : w).join(' AND ') + ')';
+  return '(' + list.map((w, i) => i === list.length - 1 && w === last && w.length > 1 ? w + '*' : w).join(' AND ') + ')';
 }
 
-// Open Library queries for the typed text.
+// Open Library queries for the typed text. One is sorted by date, since new books rank low by popularity.
 function queries(q) {
   const { words, title, author } = parseQuery(q);
   if (!words.length) return [];
+  // A single trailing letter is too broad to search for. The words before it are searched, and merge() applies the letter.
+  if (!title && words.length > 1 && words[words.length - 1].length === 1) {
+    const rest = allWords(words.slice(0, -1)).replace('*', '');
+    return [`title:"${words.join(' ')}"`, `title:${rest}`, `author:${rest}`];
+  }
   if (title && !title.length) return [`author:${allWords(author)}`];
   const out = [`title:(${phrases(words)})`, `title:${allWords(words)}`];
+  if (words.length > 1 && !title) out.push({ q: out[1], sort: 'new' });
   if (title) return [...out, `title:(${phrases(title)}) AND author:${allWords(author)}`];
   out.push(`author:${allWords(words)}`);
   // The general search also covers authors' alternative names.
@@ -349,9 +358,13 @@ function queries(q) {
 }
 
 const searchCache = new Map();
-async function openLibrary(q, signal) {
-  if (searchCache.has(q)) return searchCache.get(q);
-  const url = 'https://openlibrary.org/search.json?limit=20&lang=en&fields=key,title,author_name,cover_i,first_publish_year,edition_count,readinglog_count,editions,editions.title&q=' + encodeURIComponent(q);
+async function openLibrary(query, signal) {
+  const { q, sort = '' } = query.q ? query : { q: query };
+  const id = sort + q;
+  if (searchCache.has(id)) return searchCache.get(id);
+  const url = 'https://openlibrary.org/search.json?lang=en&fields=key,title,author_name,cover_i,first_publish_year,edition_count,readinglog_count'
+    // Edition titles make prefix searches time out, so only the others ask for them.
+    + (q.includes('*') ? '&limit=100' : ',editions,editions.title&limit=30') + (sort && '&sort=' + sort) + '&q=' + encodeURIComponent(q);
   const get = async () => {
     const res = await fetch(url, { signal });
     if (!res.ok) throw new Error(res.status);
@@ -373,8 +386,8 @@ async function openLibrary(q, signal) {
       year: d.first_publish_year || '', weight: (d.edition_count || 0) + (d.readinglog_count || 0)
     };
   });
-  if (searchCache.size > 200) searchCache.clear();
-  searchCache.set(q, rows);
+  if (searchCache.size >= 30) searchCache.delete(searchCache.keys().next().value);
+  searchCache.set(id, rows);
   return rows;
 }
 
@@ -396,17 +409,18 @@ const tokens = s => norm(String(s || '').replace(/['’]/g, '')).split(' ').filt
 const pairsOf = w => w.slice(1).map((x, i) => w[i] + x);
 
 // Compares each typed word with the title and author together. Returns the share of words found and a rank.
-function rate(r, words) {
-  const title = tokens(r.title), author = tokens(r.authors ?? r.author);
+function rate(r, words, now) {
+  r.words ||= [tokens(r.title), tokens(r.authors ?? r.author)];
+  const [title, author] = r.words;
   const titleJoined = pairsOf(title), typedJoined = pairsOf(words);
-  const hit = (list, w) => list.includes(w) ? 1 : list.some(x => x.startsWith(w)) ? 0.7 : 0;
+  const hit = (list, w) => list.includes(w) ? 1 : list.some(x => x.startsWith(w)) ? (w === words[words.length - 1] ? 0.9 : 0.7) : 0;
   const inTitle = words.map((w, i) => Math.max(hit(title, w), hit(titleJoined, w),
     ...[typedJoined[i - 1], typedJoined[i]].map(j => j && title.includes(j) ? 1 : 0)));
   const inAuthor = words.map(w => hit(author, w));
   const major = words.map((w, i) => i).filter(i => !MINOR.has(words[i]));
   const need = major.length ? major : words.map((w, i) => i);
-  // An author stored in another script cannot be compared, so the match made by Open Library is accepted.
-  const foreign = r.author && !author.length;
+  // An author stored in another script cannot be compared, so a match made by Open Library for this search is accepted.
+  const foreign = now && r.author && !author.length;
   const found = need.filter(i => inTitle[i] || inAuthor[i] || foreign).length / need.length;
   const strength = need.reduce((sum, i) => sum + Math.max(inTitle[i], inAuthor[i], foreign ? 0.7 : 0), 0) / need.length;
   const typed = words.join('');
@@ -415,26 +429,37 @@ function rate(r, words) {
   const whole = title.join('').replace(/^the/, '');
   const exact = whole && typed.replace(/^the/, '').startsWith(whole) ? 4 : 0;
   const asTyped = words.join(' ').startsWith(title.join(' ')) ? 4 : 0;
+  const bare = w => w.join(' ').replace(/^(the|a|an) /, '');
+  const inOrder = bare(title).startsWith(bare(words)) ? 8 : (' ' + bare(title)).includes(' ' + bare(words)) ? 4 : 0;
   const recent = Number(r.year) >= new Date().getFullYear() - 1 ? 2 : 0;
-  return { found, rank: strength * 10 + covered * 6 + exact + asTyped + recent + Math.log10(1 + r.weight) * 5 + (r.cover_url ? 1 : 0) };
+  return { found, rank: strength * 10 + covered * 6 + exact + asTyped + inOrder + recent + Math.log10(1 + r.weight) * 5 + (r.cover_url ? 1 : 0) };
 }
 
-// One entry per title and author, best match first. Partial matches show only when nothing contains every typed word.
+// One entry per title and author, best match first. Books fetched for earlier searches count when they contain every
+// typed word. Partial matches come only from this search, and only when nothing contains every typed word.
 function merge(slots, q) {
   const seen = new Map();
-  slots.filter(Boolean).flat().forEach(r => {
-    if (!r.title) return;
-    const k = norm(r.title) + '|' + lastName(r.author);
+  const fresh = slots.filter(Boolean).flat(), current = new Set();
+  const pool = [...searchCache.values()].flat(), keyOf = r => r.key ||= norm(r.title) + '|' + lastName(r.author);
+  // The same work can arrive with and without its English title. The English one is used.
+  const english = new Map();
+  [...fresh, ...pool].forEach(r => { if (!keyOf(r).startsWith('|')) english.set(r.source_id, r); });
+  const add = (row, now) => {
+    if (!row.title) return;
+    const r = keyOf(row).startsWith('|') && english.get(row.source_id) || row, k = r.key;
+    if (now) current.add(k);
     const prev = seen.get(k);
     if (!prev) seen.set(k, r);
     else seen.set(k, { ...prev, cover_url: prev.cover_url || r.cover_url, weight: Math.max(prev.weight, r.weight) });
-  });
+  };
+  fresh.forEach(r => add(r, true));
+  pool.forEach(r => add(r, false));
   const all = parseQuery(q).words.map(w => norm(w)).filter(Boolean);
   const words = all.length > 1 ? all.filter(w => w !== 'by') : all;
-  if (!words.length) return [...seen.values()].slice(0, 20);
-  const rated = [...seen.values()].map(r => ({ r, ...rate(r, words) }));
+  if (!words.length) return fresh.slice(0, 20);
+  const rated = [...seen.values()].map(r => ({ r, ...rate(r, words, current.has(r.key)) }));
   const full = rated.filter(x => x.found === 1);
-  return (full.length ? full : rated.filter(x => x.found >= 0.5)).sort((a, b) => b.rank - a.rank).map(x => x.r).slice(0, 20);
+  return (full.length ? full : rated.filter(x => x.found >= 0.5 && current.has(x.r.key))).sort((a, b) => b.rank - a.rank).map(x => x.r).slice(0, 20);
 }
 
 /* ---------- Book sheet ---------- */
@@ -629,7 +654,7 @@ async function sha256(s) {
 
 async function signIn() {
   if (!CFG.googleClientId || here() !== CFG.googleRedirect) {
-    const { error } = await sb.auth.signInWithOAuth({ provider: 'google', options: { redirectTo: here() } });
+    const { error } = await sb.auth.signInWithOAuth({ provider: 'google', options: { redirectTo: here(), queryParams: { prompt: 'select_account' } } });
     if (error) throw error;
     return;
   }
@@ -638,7 +663,8 @@ async function signIn() {
   localStorage.setItem('books.signin', JSON.stringify({ state, nonce, at: Date.now() }));
   location.assign('https://accounts.google.com/o/oauth2/v2/auth?' + new URLSearchParams({
     client_id: CFG.googleClientId, redirect_uri: CFG.googleRedirect, response_type: 'id_token',
-    scope: 'openid email profile', state, nonce: await sha256(nonce)
+    scope: 'openid email profile', state, nonce: await sha256(nonce),
+    prompt: 'select_account'
   }));
 }
 

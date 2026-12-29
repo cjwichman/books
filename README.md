@@ -7,7 +7,7 @@ Demo with sample books and no account: https://www.caseyjwichman.com/books/?demo
 
 ## What it does
 
-- Search by title, author, or both (Open Library). Joined and split words match, so "understory" finds "Under Story". Misspelled words do not match. Add by hand when a search misses.
+- Search by title, author, or both (Open Library). Joined and split words match, so "understory" finds "Under Story". The last word can be unfinished. Misspelled words do not match. Add by hand when a search misses.
 - Four shelves: Reading, To read, Read, DNF.
 - Start date, finish date, rating in half stars.
 - Library sorted by author or title.
